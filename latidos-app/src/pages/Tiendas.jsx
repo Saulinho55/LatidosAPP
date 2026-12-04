@@ -7,6 +7,7 @@ import { useLatidos } from '../context/LatidosContext';
 import { useStepCounter } from '../hooks/useStepCounter';
 import { getComerciosProductsList } from '../data/defaultProducts';
 import { getLocalDateStr } from '../utils/dateUtils';
+import CanjeQR from '../components/CanjeQR';
 
 // Fix Leaflet default icon missing in bundlers
 delete L.Icon.Default.prototype._getIconUrl;
@@ -46,7 +47,6 @@ const MapFlyTo = ({ position, zoom }) => {
 };
 
 const CODE_VALIDITY_SECONDS = 600;
-const generateCode = () => `LAT-${Math.floor(1000 + Math.random() * 9000)}`;
 
 const DIAS_KEYS = [
   { key: 'lunes', label: 'Lunes' },
@@ -856,19 +856,9 @@ const ComercioModal = ({ comercio, onClose, latidos, activeCode, onGenerarCodigo
                   marginBottom: '0.3rem',
                   letterSpacing: '0.04em'
                 }}>
-                  {tr?.mostrarAlComercio || 'Tu código activo:'}
+                  {tr?.mostrarAlComercio || 'Enseña este QR en la tienda:'}
                 </p>
-                <p style={{
-                  fontFamily: 'monospace',
-                  fontSize: '2.4rem',
-                  fontWeight: '800',
-                  color: 'var(--color-accent)',
-                  letterSpacing: '0.12em',
-                  lineHeight: '1',
-                  margin: '0.2rem 0'
-                }}>
-                  {activeCode.code}
-                </p>
+                <CanjeQR activeCode={activeCode} size={210} />
                 <p style={{
                   fontFamily: 'var(--font-main)',
                   fontSize: '0.75rem',

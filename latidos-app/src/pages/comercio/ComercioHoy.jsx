@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useLatidos } from '../../context/LatidosContext';
+import { referenciaCorta } from '../../utils/canjeQr';
 import { supabase } from '../../lib/supabase';
 
 const PendingCountdown = ({ fecha }) => {
@@ -125,7 +126,7 @@ const ComercioHoy = () => {
   }, [loadStats]);
 
   const handleRechazar = async (tx) => {
-    if (window.confirm(`¿Rechazar el código ${tx.code}? Se devolverán los ${tx.latidos_usados || 0} Latidos al cliente y se cancelará el bono.`)) {
+    if (window.confirm(`¿Rechazar el bono ${referenciaCorta(tx.code)}? Se devolverán los ${tx.latidos_usados || 0} Latidos al cliente y se cancelará el bono.`)) {
       setRejectingId(tx.id);
       try {
         const res = await rechazarBono(tx.id || tx.code);
@@ -232,7 +233,7 @@ const ComercioHoy = () => {
               boxShadow: '0 2px 8px rgba(0,0,0,0.15)'
             }}
           >
-            🎟️ Validar bono
+            📷 Escanear bono
           </button>
         </div>
       </div>
@@ -310,7 +311,7 @@ const ComercioHoy = () => {
                         {new Date(tx.fecha).toLocaleDateString('es-ES')} <span style={{ opacity: 0.6, fontSize: '0.75rem' }}>{new Date(tx.fecha).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
                       </td>
                       <td style={{ padding: '0.9rem 1rem', color: 'var(--color-accent)', fontWeight: '800', letterSpacing: '0.04em' }}>
-                        {tx.code}
+                        {referenciaCorta(tx.code)}
                       </td>
                       <td style={{ padding: '0.9rem 1rem', color: 'var(--color-text)', fontWeight: '600' }}>
                         {typeof tx.descuento === 'number' ? `${tx.descuento} € dto.` : tx.descuento} <span style={{ fontSize: '0.75rem', opacity: 0.7 }}>({tx.latidos_usados || 0} ❤)</span>
@@ -338,7 +339,7 @@ const ComercioHoy = () => {
                         {isPending && (
                           <div style={{ display: 'flex', gap: '0.4rem', justifyContent: 'flex-end', alignItems: 'center' }}>
                             <button
-                              onClick={() => navigate(`/comercio/validar?code=${tx.code}`)}
+                              onClick={() => navigate('/comercio/validar')}
                               style={{
                                 backgroundColor: 'var(--color-accent)',
                                 color: '#fff',
@@ -353,7 +354,7 @@ const ComercioHoy = () => {
                                 gap: '0.2rem'
                               }}
                             >
-                              ✓ Validar
+                              📷 Escanear
                             </button>
                             <button
                               disabled={rejectingId === tx.id}
