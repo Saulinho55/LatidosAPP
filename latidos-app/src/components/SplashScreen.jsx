@@ -35,10 +35,8 @@ const SplashScreen = ({ minDuration = 4000, maxDuration = 7000 }) => {
   // Attempt to play video immediately
   useEffect(() => {
     if (videoRef.current) {
-      videoRef.current.play().catch(() => {
-        // Autoplay policy fallback: still proceed
-        setVideoLoaded(true);
-      });
+      // Si el navegador bloquea el autoplay, la pantalla se cierra igual por tiempo.
+      videoRef.current.play().catch(() => {});
     }
   }, []);
 
@@ -79,7 +77,6 @@ const SplashScreen = ({ minDuration = 4000, maxDuration = 7000 }) => {
           muted
           playsInline
           loop
-          onLoadedData={() => setVideoLoaded(true)}
           style={{
             width: '100%',
             height: 'auto',
