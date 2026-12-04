@@ -32,9 +32,7 @@ const Home = () => {
     discardRouteSession,
     currentPosition,
     routePath,
-    currentPassLevel,
-    isPathLimitPaused,
-    clearNormalPath
+    isPathLimitPaused
   } = useLatidos();
 
   const navigate = useNavigate();
@@ -233,14 +231,12 @@ const Home = () => {
         onStop={stopTracking}
       />
 
-      {/* Mapa en vivo de rutas y 4 líneas en pantalla normal */}
+      {/* Mapa del latido: el recorrido se ilumina según la pasada */}
       {isAuthenticated && (
         <HomeRouteMap
           currentPosition={currentPosition}
           routePath={routePath}
-          currentPassLevel={currentPassLevel}
           isPathLimitPaused={isPathLimitPaused}
-          onClearPath={clearNormalPath}
         />
       )}
 

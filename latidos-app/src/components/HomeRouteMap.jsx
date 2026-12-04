@@ -1,5 +1,4 @@
 import React, { useMemo } from 'react';
-import { useNavigate } from 'react-router-dom';
 import { MapContainer, TileLayer, Polyline, Marker, Popup, useMap } from 'react-leaflet';
 import L from 'leaflet';
 import { buildColoredSegments } from '../utils/routePathPasses';
@@ -61,196 +60,114 @@ const Recenter = ({ lat, lon }) => {
   return null;
 };
 
+// Colores de cada pasada (verde → amarillo → naranja → rojo)
+const PASS_STYLES = [
+  { level: 1, color: '#22c55e' },
+  { level: 2, color: '#eab308' },
+  { level: 3, color: '#f97316' },
+  { level: 4, color: '#ef4444' }
+];
+
+const MAP_STYLES = `
+  @keyframes pulseGreenGps {
+    0% { box-shadow: 0 0 0 0 rgba(34,197,94,0.7), 0 3px 6px rgba(0,0,0,0.3); }
+    70% { box-shadow: 0 0 0 12px rgba(34,197,94,0), 0 3px 6px rgba(0,0,0,0.3); }
+    100% { box-shadow: 0 0 0 0 rgba(34,197,94,0), 0 3px 6px rgba(0,0,0,0.3); }
+  }
+  .latido-trail-glow { filter: blur(3px); }
+  .latido-trail-line { stroke-linecap: round; stroke-linejoin: round; }
+`;
+
+/**
+ * Mapa del latido: solo el mapa, con el recorrido iluminándose
+ * según la pasada (1ª verde, 2ª amarilla, 3ª naranja, 4ª roja).
+ * La lógica anti-trampas vive en useLocationTracker / routePathPasses;
+ * este componente solo pinta.
+ */
 const HomeRouteMap = ({
   currentPosition,
   routePath = [],
-  currentPassLevel = 1,
-  isPathLimitPaused = false,
-  onClearPath
+  isPathLimitPaused = false
 }) => {
-  const navigate = useNavigate();
   const currentPos = currentPosition || { lat: 28.0048, lon: -15.4158 };
   const positions = (routePath || []).map(p => [p.lat, p.lon]);
   const coloredSegments = useMemo(() => buildColoredSegments(routePath), [routePath]);
 
   return (
     <div style={{
+      height: '260px',
       margin: '0 1rem 1rem',
-      backgroundColor: 'var(--color-card)',
       borderRadius: '1.5rem',
-      padding: '1rem',
+      overflow: 'hidden',
       boxShadow: 'var(--shadow-card)',
-      fontFamily: 'var(--font-main)'
+      position: 'relative',
+      zIndex: 0
     }}>
-      {/* Header with Title and Quick Actions */}
-      <div style={{
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        marginBottom: '0.75rem'
-      }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-          <span style={{ fontSize: '1.3rem' }}>🗺️</span>
-          <div>
-            <h3 style={{ margin: 0, fontSize: '0.98rem', fontWeight: '800', color: 'var(--color-text)' }}>
-              Mapa de Rutas y Pasos
-            </h3>
-            <p style={{ margin: 0, fontSize: '0.72rem', color: 'var(--color-text-muted)' }}>
-              Sistema de 4 líneas y detección de pasadas
-            </p>
-          </div>
-        </div>
+      <style>{MAP_STYLES}</style>
+      <MapContainer
+        center={[currentPos.lat, currentPos.lon]}
+        zoom={16}
+        style={{ height: '100%', width: '100%', zIndex: 1 }}
+        zoomControl={false}
+        attributionControl={false}
+      >
+        <TileLayer url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
+        <Recenter lat={currentPos.lat} lon={currentPos.lon} />
 
-        <div style={{ display: 'flex', gap: '0.4rem' }}>
-          {positions.length > 0 && onClearPath && (
-            <button
-              type="button"
-              onClick={onClearPath}
-              style={{
-                backgroundColor: 'rgba(120, 120, 140, 0.12)',
-                color: 'var(--color-text)',
-                border: 'none',
-                borderRadius: '1rem',
-                padding: '0.35rem 0.65rem',
-                fontSize: '0.72rem',
-                fontWeight: '700',
-                cursor: 'pointer'
-              }}
-              title="Limpiar traza actual"
-            >
-              🔄 Limpiar
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => navigate('/rutas')}
-            style={{
-              backgroundColor: 'var(--color-accent, #22c55e)',
-              color: 'white',
-              border: 'none',
-              borderRadius: '1rem',
-              padding: '0.35rem 0.75rem',
-              fontSize: '0.72rem',
-              fontWeight: '800',
-              cursor: 'pointer'
-            }}
-          >
-            Ver en Rutas ➔
-          </button>
-        </div>
-      </div>
+        {/* Halo luminoso bajo cada tramo */}
+        {PASS_STYLES.map(({ level, color }) => (
+          coloredSegments[level] && coloredSegments[level].length > 0 && (
+            <Polyline
+              key={`glow-${level}`}
+              positions={coloredSegments[level]}
+              pathOptions={{ color, weight: 16, opacity: 0.35, className: 'latido-trail-glow', interactive: false }}
+            />
+          )
+        ))}
 
-      {/* Warning banner when Line 4 is reached */}
+        {/* Línea del recorrido */}
+        {PASS_STYLES.map(({ level, color }) => (
+          coloredSegments[level] && coloredSegments[level].length > 0 && (
+            <Polyline
+              key={`line-${level}`}
+              positions={coloredSegments[level]}
+              pathOptions={{ color, weight: 6, opacity: 1, className: 'latido-trail-line', interactive: false }}
+            />
+          )
+        ))}
+
+        {positions.length > 0 && (
+          <Marker position={positions[0]} icon={startMarkerIcon}>
+            <Popup>Inicio del recorrido</Popup>
+          </Marker>
+        )}
+
+        <Marker position={[currentPos.lat, currentPos.lon]} icon={userGreenMarker}>
+          <Popup>Tu posición actual</Popup>
+        </Marker>
+      </MapContainer>
+
+      {/* Aviso discreto sobre el mapa cuando el tramo está en rojo */}
       {isPathLimitPaused && (
         <div style={{
-          marginBottom: '0.75rem',
-          backgroundColor: 'rgba(239, 68, 68, 0.14)',
-          border: '1.5px solid rgba(239, 68, 68, 0.45)',
-          color: '#b91c1c',
-          padding: '0.65rem 0.85rem',
-          borderRadius: '1rem',
-          fontSize: '0.78rem'
+          position: 'absolute',
+          top: '0.6rem',
+          left: '50%',
+          transform: 'translateX(-50%)',
+          zIndex: 500,
+          backgroundColor: 'rgba(239, 68, 68, 0.92)',
+          color: 'white',
+          padding: '0.3rem 0.75rem',
+          borderRadius: '999px',
+          fontSize: '0.72rem',
+          fontWeight: '800',
+          whiteSpace: 'nowrap',
+          boxShadow: '0 2px 8px rgba(0,0,0,0.25)',
+          fontFamily: 'var(--font-main)'
         }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginBottom: '0.2rem' }}>
-            <span style={{ fontSize: '1.1rem' }}>🛑</span>
-            <strong style={{ fontSize: '0.82rem' }}>Línea 4 alcanzada: Pasos pausados</strong>
-          </div>
-          <p style={{ margin: 0, fontSize: '0.74rem', color: 'var(--color-text-muted)' }}>
-            Has pasado 4 veces por este mismo tramo. Camina hacia una calle nueva para reactivar el conteo de pasos automáticamente.
-          </p>
+          Pasos en pausa · busca una calle nueva
         </div>
       )}
-
-      {/* 4-Pass Indicator Pills */}
-      <div style={{
-        marginBottom: '0.75rem',
-        padding: '0.45rem 0.65rem',
-        borderRadius: '0.9rem',
-        backgroundColor: 'rgba(120, 120, 140, 0.08)',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        fontSize: '0.72rem',
-        fontWeight: '700'
-      }}>
-        <span style={{ color: currentPassLevel === 1 ? '#16a34a' : 'var(--color-text-muted)', display: 'flex', alignItems: 'center', gap: '4px', opacity: currentPassLevel === 1 ? 1 : 0.65 }}>
-          <span style={{ width: 8, height: 8, borderRadius: '50%', backgroundColor: '#22c55e', display: 'inline-block' }}></span>
-          1ª Verde
-        </span>
-        <span style={{ color: currentPassLevel === 2 ? '#ca8a04' : 'var(--color-text-muted)', display: 'flex', alignItems: 'center', gap: '4px', opacity: currentPassLevel === 2 ? 1 : 0.65 }}>
-          <span style={{ width: 8, height: 8, borderRadius: '50%', backgroundColor: '#eab308', display: 'inline-block' }}></span>
-          2ª Vuelta
-        </span>
-        <span style={{ color: currentPassLevel === 3 ? '#ea580c' : 'var(--color-text-muted)', display: 'flex', alignItems: 'center', gap: '4px', opacity: currentPassLevel === 3 ? 1 : 0.65 }}>
-          <span style={{ width: 8, height: 8, borderRadius: '50%', backgroundColor: '#f97316', display: 'inline-block' }}></span>
-          3ª Repite
-        </span>
-        <span style={{ color: currentPassLevel === 4 ? '#dc2626' : 'var(--color-text-muted)', display: 'flex', alignItems: 'center', gap: '4px', opacity: currentPassLevel === 4 ? 1 : 0.65 }}>
-          <span style={{ width: 8, height: 8, borderRadius: '50%', backgroundColor: '#ef4444', display: 'inline-block' }}></span>
-          4ª Pausa
-        </span>
-      </div>
-
-      {/* Leaflet Map */}
-      <div style={{
-        height: '240px',
-        width: '100%',
-        borderRadius: '1.2rem',
-        overflow: 'hidden',
-        boxShadow: 'inset 0 0 10px rgba(0,0,0,0.06)',
-        position: 'relative'
-      }}>
-        <MapContainer
-          center={[currentPos.lat, currentPos.lon]}
-          zoom={16}
-          style={{ height: '100%', width: '100%', zIndex: 1 }}
-          zoomControl={false}
-        >
-          <TileLayer
-            url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-            attribution='&copy; OpenStreetMap'
-          />
-          <Recenter lat={currentPos.lat} lon={currentPos.lon} />
-
-          {/* 4 Colored Polylines */}
-          {coloredSegments[1] && coloredSegments[1].length > 0 && (
-            <Polyline positions={coloredSegments[1]} color="#22c55e" weight={6} opacity={0.95} />
-          )}
-          {coloredSegments[2] && coloredSegments[2].length > 0 && (
-            <Polyline positions={coloredSegments[2]} color="#eab308" weight={6} opacity={0.95} />
-          )}
-          {coloredSegments[3] && coloredSegments[3].length > 0 && (
-            <Polyline positions={coloredSegments[3]} color="#f97316" weight={6} opacity={0.95} />
-          )}
-          {coloredSegments[4] && coloredSegments[4].length > 0 && (
-            <Polyline positions={coloredSegments[4]} color="#ef4444" weight={7} opacity={0.95} dashArray="6, 6" />
-          )}
-
-          {/* Start Marker */}
-          {positions.length > 0 && (
-            <Marker position={positions[0]} icon={startMarkerIcon}>
-              <Popup>
-                <div style={{ textAlign: 'center', padding: '0.2rem' }}>
-                  <p style={{ margin: 0, fontWeight: 'bold', color: '#15803d', fontSize: '0.85rem' }}>
-                    🚩 Inicio del recorrido
-                  </p>
-                </div>
-              </Popup>
-            </Marker>
-          )}
-
-          {/* User GPS Marker */}
-          <Marker position={[currentPos.lat, currentPos.lon]} icon={userGreenMarker}>
-            <Popup>
-              <div style={{ textAlign: 'center', padding: '0.2rem' }}>
-                <p style={{ margin: 0, fontWeight: 'bold', color: '#16a34a', fontSize: '0.85rem' }}>
-                  🟢 Tu posición actual
-                </p>
-              </div>
-            </Popup>
-          </Marker>
-        </MapContainer>
-      </div>
     </div>
   );
 };
