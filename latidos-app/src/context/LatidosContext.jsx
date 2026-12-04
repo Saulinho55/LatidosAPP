@@ -5,7 +5,6 @@ import { haversineDistance } from '../hooks/useGeolocation';
 import { evaluatePointPass } from '../utils/routePathPasses';
 import { getLocalDateStr, computeWeeklyStepsFromActivity, computeStreakFromActivity } from '../utils/dateUtils';
 import { t } from '../i18n';
-import { generarIdCanje } from '../utils/canjeQr';
 
 const LatidosContext = createContext(null);
 
@@ -301,18 +300,35 @@ export const LatidosProvider = ({ children }) => {
   // Check saved session on start
   useEffect(() => {
     loadRecommendedRoutes();
-    const savedUserId = localStorage.getItem('latidos_user_id');
-    if (savedUserId) {
-      const uid = parseInt(savedUserId, 10);
-      setIsAuthenticated(true);
-      setUserId(uid);
-      fetchData(uid);
-    } else {
-      setIsAuthenticated(false);
-      setUserId(null);
-      setUser(null);
-      setLoading(false);
-    }
+    // La sesión la guarda Supabase Auth (token firmado), no un id editable a mano.
+    localStorage.removeItem('latidos_user_id');
+    let cancelled = false;
+    supabaseService.getMyProfile()
+      .then(profile => {
+        if (cancelled) return;
+        if (profile) {
+          completeLogin(profile.id);
+        } else {
+          setIsAuthenticated(false);
+          setUserId(null);
+          setUser(null);
+          setLoading(false);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setLoading(false);
+      });
+
+    const { data: authListener } = supabase.auth.onAuthStateChange((event) => {
+      if (event === 'SIGNED_OUT') {
+        clearSessionState();
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      authListener?.subscription?.unsubscribe();
+    };
   }, []);
 
   const fetchData = async (uid) => {
@@ -324,6 +340,12 @@ export const LatidosProvider = ({ children }) => {
     setLoading(true);
 
     try {
+      // Devuelve los latidos de bonos que caducaron sin usarse y pone a 0 los
+      // pasos si ha empezado un día nuevo (todo en el servidor).
+      await Promise.allSettled([
+        supabaseService.devolverBonosCaducados(),
+        supabaseService.reiniciarPasosSiNuevoDia()
+      ]);
       const supaUser = await supabaseService.getUserById(uid);
       if (supaUser) {
         setUser({
@@ -352,11 +374,6 @@ export const LatidosProvider = ({ children }) => {
         const actualTodaySteps = todayAct && typeof todayAct.pasos === 'number' ? todayAct.pasos : 0;
 
         setSteps(actualTodaySteps);
-
-        // Fix database if steps_today was leftover from yesterday
-        if (supaUser.steps_today !== actualTodaySteps) {
-          supabaseService.updateUser(uid, { steps_today: actualTodaySteps }).catch(console.error);
-        }
 
         const goal = supaUser.daily_goal || 10000;
         setDailyGoal(goal);
@@ -412,55 +429,19 @@ export const LatidosProvider = ({ children }) => {
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
 
+  // Los latidos los suma el servidor al recibir los pasos (registrar_pasos).
+  // Aquí solo se adelanta el número en pantalla; el saldo real llega al sincronizar.
   const ganarLatidos = async (cantidad) => {
     const num = Math.min(500, Math.max(0, Math.floor(Number(cantidad) || 0)));
     if (num <= 0) return;
-    setLatidos(prev => {
-      const next = prev + num;
-      if (userId) {
-        supabaseService.updateUser(userId, { latidos: next }).catch(console.error);
-      }
-      return next;
-    });
-
-    const fecha = getLocalDateStr();
-    // Use functional update to avoid stale `steps` closure
-    setActivity(prev => {
-      const exists = prev.some(a => (a.fecha || '').split('T')[0] === fecha);
-      if (exists) {
-        return prev.map(a => {
-          if ((a.fecha || '').split('T')[0] !== fecha) return a;
-          const currentPasos = a.pasos || 0;
-          const newLatidosGanados = Math.max(Math.floor(currentPasos / 100), (a.latidos_ganados || 0) + num);
-          return { ...a, latidos_ganados: newLatidosGanados };
-        });
-      } else {
-        return [{ id: `act-${Date.now()}`, fecha, pasos: 0, latidos_ganados: num }, ...prev];
-      }
-    });
-
-    if (userId) {
-      // Fetch current steps from DB so upsertActivity has accurate pasos value
-      supabaseService.getUserById(userId).then(u => {
-        const currentPasos = (u && u.steps_today) ? u.steps_today : 0;
-        supabaseService.upsertActivity(userId, fecha, currentPasos, num).catch(console.error);
-      }).catch(() => {
-        supabaseService.upsertActivity(userId, fecha, 0, num).catch(console.error);
-      });
-    }
+    setLatidos(prev => prev + num);
   };
 
+  // Solo visual: el descuento real lo hace crear_bono en el servidor.
   const canjearLatidos = (coste) => {
     const num = Number(coste) || 0;
     if (latidos < num) return false;
-    const targetUid = userId || user?.id || parseInt(localStorage.getItem('latidos_user_id'), 10);
-    setLatidos(prev => {
-      const next = Math.max(0, prev - num);
-      if (targetUid) {
-        supabaseService.updateUser(targetUid, { latidos: next }).catch(console.error);
-      }
-      return next;
-    });
+    setLatidos(prev => Math.max(0, prev - num));
     return true;
   };
 
@@ -471,7 +452,7 @@ export const LatidosProvider = ({ children }) => {
     const stepsToSave = forcedSteps !== null ? forcedSteps : pendingStepsRef.current;
     if (stepsToSave === null) return;
     
-    const targetUid = userId || user?.id || parseInt(localStorage.getItem('latidos_user_id'), 10);
+    const targetUid = userId || user?.id || null;
     if (!targetUid) return;
 
     pendingStepsRef.current = null;
@@ -481,22 +462,17 @@ export const LatidosProvider = ({ children }) => {
     }
 
     try {
-      await supabaseService.updateUser(targetUid, { steps_today: stepsToSave });
-      const fecha = getLocalDateStr();
-      const updatedAct = await supabaseService.upsertActivity(targetUid, fecha, stepsToSave, 0);
-      if (updatedAct) {
-        setActivity(prev => {
-          const cleanDate = (updatedAct.fecha || '').split('T')[0];
-          const exists = prev.some(a => (a.fecha || '').split('T')[0] === cleanDate);
-          const nextActivities = exists
-            ? prev.map(a => (a.fecha || '').split('T')[0] === cleanDate ? updatedAct : a)
-            : [updatedAct, ...prev];
-
-          setWeeklySteps(computeWeeklyStepsFromActivity(nextActivities, stepsToSave));
-          setRacha(computeStreakFromActivity(nextActivities, stepsToSave, dailyGoal));
-          return nextActivities;
-        });
+      // El servidor valida los pasos (límites por minuto y diario) y suma los latidos.
+      const res = await supabaseService.registrarPasos(stepsToSave);
+      if (res && typeof res.latidos === 'number') {
+        setLatidos(res.latidos);
       }
+      const acts = await supabaseService.getActivity(targetUid);
+      const list = acts || [];
+      const pasosServidor = res && typeof res.pasos === 'number' ? res.pasos : stepsToSave;
+      setActivity(list);
+      setWeeklySteps(computeWeeklyStepsFromActivity(list, pasosServidor));
+      setRacha(computeStreakFromActivity(list, pasosServidor, dailyGoal));
     } catch (e) {
       console.error('Error updating steps in Supabase:', e);
     }
@@ -547,9 +523,9 @@ export const LatidosProvider = ({ children }) => {
         lastKnownDate = currentDate;
         setSteps(0);
 
-        const targetUid = userId || user?.id || parseInt(localStorage.getItem('latidos_user_id'), 10);
+        const targetUid = userId || user?.id || null;
         if (targetUid) {
-          supabaseService.updateUser(targetUid, { steps_today: 0 }).catch(console.error);
+          supabaseService.reiniciarPasosSiNuevoDia().catch(console.error);
           supabaseService.getActivity(targetUid).then(acts => {
             const list = acts || [];
             setActivity(list);
@@ -598,7 +574,7 @@ export const LatidosProvider = ({ children }) => {
 
     const { code, txId, comercioNombre, descuento } = currentCode;
     const refundAmount = Number(currentCode.latidosUsados) || 0;
-    const currentUid = userId || user?.id || parseInt(localStorage.getItem('latidos_user_id'), 10);
+    const currentUid = userId || user?.id || null;
 
     // Verify in Supabase whether this transaction was already validated
     let alreadyValidated = false;
@@ -625,7 +601,7 @@ export const LatidosProvider = ({ children }) => {
     // Cancel in Supabase and process atomic refund without double increment
     let refundedBalance = null;
     try {
-      const res = await supabaseService.rechazarBono(code);
+      const res = await supabaseService.rechazarBono(txId || code);
       if (res && typeof res.newLatidos === 'number') {
         refundedBalance = res.newLatidos;
         setLatidos(res.newLatidos);
@@ -668,7 +644,7 @@ export const LatidosProvider = ({ children }) => {
       if (!isMounted) return;
       if (!tx) return;
 
-      const currentUid = userId || user?.id || parseInt(localStorage.getItem('latidos_user_id'), 10);
+      const currentUid = userId || user?.id || null;
 
       // Case 1: Validated by merchant (> 0 € purchase and > 0 latidos)
       if (tx.importe_compra && parseFloat(tx.importe_compra) > 0 && tx.latidos_usados > 0) {
@@ -769,27 +745,6 @@ export const LatidosProvider = ({ children }) => {
     }
   };
 
-  const registrarCanje = async (txInfo) => {
-    const payload = {
-      user_id: userId,
-      comercio_nombre: txInfo.comercioNombre,
-      comercio_emoji: txInfo.comercioEmoji || '🏪',
-      code: txInfo.code,
-      latidos_usados: txInfo.latidosUsados,
-      descuento: txInfo.descuento,
-      fecha: new Date().toISOString()
-    };
-
-    try {
-      const supaTx = await supabaseService.addTransaction(payload);
-      if (supaTx) {
-        setTransactions(prev => [supaTx, ...prev]);
-      }
-    } catch (e) {
-      console.error('Error in registrarCanje:', e);
-    }
-  };
-
   const generarCodigoCanje = async ({ comercio, bono }) => {
     if (activeCode && activeCode.expiresAt > Date.now()) {
       return { success: false, error: 'Ya tienes un código activo en curso. Espera a que termine o cancélalo.' };
@@ -800,7 +755,7 @@ export const LatidosProvider = ({ children }) => {
       return { success: false, error: 'Latidos insuficientes' };
     }
 
-    const currentUid = userId || user?.id || parseInt(localStorage.getItem('latidos_user_id'), 10);
+    const currentUid = userId || user?.id || null;
     const comercioId = Number(comercio?.id);
     if (!currentUid) {
       return { success: false, error: 'Inicia sesión para canjear' };
@@ -809,55 +764,21 @@ export const LatidosProvider = ({ children }) => {
       return { success: false, error: 'Este comercio no tiene identificador válido' };
     }
 
-    // Identificador aleatorio del canje (UUID criptográfico). Va dentro del QR junto
-    // con el ID del comercio y el del usuario.
-    let qrToken;
+    // El servidor comprueba el coste del bono, descuenta los latidos y genera
+    // el identificador aleatorio del QR en una sola operación.
+    let supaTx = null;
     try {
-      qrToken = generarIdCanje();
+      supaTx = await supabaseService.crearBono(comercioId, latidosRequeridos);
     } catch (e) {
       return { success: false, error: e.message };
     }
-    const expiresAt = Date.now() + 600 * 1000; // 10 minutos
-
-    // Ensure numeric descuento for Supabase schema
-    let descuentoNum = 0;
-    if (typeof bono?.descuento === 'number') descuentoNum = bono.descuento;
-    else if (typeof comercio?.descuento === 'number') descuentoNum = comercio.descuento;
-    else if (parseFloat(bono?.descuento)) descuentoNum = parseFloat(bono.descuento);
-    else if (parseFloat(comercio?.descuento)) descuentoNum = parseFloat(comercio.descuento);
-    else descuentoNum = Math.max(1, Math.round(latidosRequeridos / 100));
-
-    const txData = {
-      user_id: currentUid,
-      comercio_id: comercioId,
-      comercio_nombre: comercio.nombre,
-      comercio_emoji: comercio.emoji || '🏪',
-      code: qrToken,
-      qr_token: qrToken,
-      latidos_usados: latidosRequeridos,
-      descuento: descuentoNum,
-      importe_compra: null,
-      expires_at: new Date(expiresAt).toISOString(),
-      fecha: new Date().toISOString()
-    };
-
-    // El canje debe quedar guardado en Supabase antes de descontar latidos:
-    // sin el registro, el comercio no podría validar el QR.
-    let supaTx = null;
-    try {
-      supaTx = await supabaseService.addTransaction(txData);
-    } catch (e) {
-      console.error('Error generating canje QR in Supabase:', e);
-    }
-    if (!supaTx) {
+    if (!supaTx || !supaTx.qr_token) {
       return { success: false, error: 'No se pudo crear el bono. Revisa tu conexión e inténtalo de nuevo.' };
     }
-
-    const ok = canjearLatidos(latidosRequeridos);
-    if (!ok) {
-      supabaseService.updateTransaction(supaTx.id, { importe_compra: 0, latidos_usados: 0, descuento: 0 }).catch(console.error);
-      return { success: false, error: 'Error al canjear latidos' };
-    }
+    const qrToken = supaTx.qr_token;
+    const expiresAt = supaTx.expires_at ? new Date(supaTx.expires_at).getTime() : Date.now() + 600 * 1000;
+    const descuentoNum = Number(supaTx.descuento) || 0;
+    canjearLatidos(latidosRequeridos);
     setTransactions(prev => [supaTx, ...prev]);
 
     const newActiveCode = {
@@ -899,7 +820,7 @@ export const LatidosProvider = ({ children }) => {
       localStorage.setItem('pref_currency', newPrefs.currency);
     }
 
-    const currentUid = userId || parseInt(localStorage.getItem('latidos_user_id'), 10);
+    const currentUid = userId || null;
     if (currentUid) {
       await supabaseService.upsertPreferences(currentUid, newPrefs).catch(console.error);
     }
@@ -947,21 +868,20 @@ export const LatidosProvider = ({ children }) => {
       return { success: false, error: 'Solo un SuperAdministrador puede crear cuentas SuperAdministrador.' };
     }
 
-    const payload = {
-      name: userData.name || 'Usuario',
-      email: cleanEmail,
-      password: userData.password || 'demo123',
-      role,
-      latidos: parseInt(userData.latidos, 10) || 0,
-      steps_today: parseInt(userData.steps_today, 10) || 0,
-      racha: parseInt(userData.racha, 10) || 0,
-      comercio_id: userData.comercio_id ? parseInt(userData.comercio_id, 10) : null,
-      weekly_steps: '[0,0,0,0,0,0,0]',
-      daily_goal: 10000
-    };
+    if (!userData.password || userData.password.length < 7) {
+      return { success: false, error: 'La contraseña debe tener al menos 7 caracteres.' };
+    }
 
     try {
-      await supabaseService.registerUser(payload);
+      await supabaseService.adminCreateUser({
+        name: userData.name || 'Usuario',
+        email: cleanEmail,
+        password: userData.password,
+        role,
+        latidos: parseInt(userData.latidos, 10) || 0,
+        racha: parseInt(userData.racha, 10) || 0,
+        comercio_id: userData.comercio_id ? parseInt(userData.comercio_id, 10) : null
+      });
       return { success: true };
     } catch (e) {
       return { success: false, error: e.message || 'Error al guardar el usuario en la base de datos' };
@@ -1020,7 +940,7 @@ export const LatidosProvider = ({ children }) => {
         const updated = await supabaseService.updateUser(id, userData);
 
         // If current user is modifying their own account, update context state immediately
-        const currentUid = userId || user?.id || parseInt(localStorage.getItem('latidos_user_id'), 10);
+        const currentUid = userId || user?.id || null;
         if (Number(id) === Number(currentUid)) {
           if (userData.latidos !== undefined) setLatidos(parseInt(userData.latidos, 10) || 0);
           if (userData.steps_today !== undefined) setSteps(parseInt(userData.steps_today, 10) || 0);
@@ -1058,47 +978,30 @@ export const LatidosProvider = ({ children }) => {
 
   // ── Auth ──
   const registerUser = async (nombre, email, password) => {
-    const cleanEmail = email.trim().toLowerCase();
-
-    const supaUser = await supabaseService.registerUser({
-      name: nombre,
-      email: cleanEmail,
-      password: password,
-      role: 'user',
-      latidos: 0,
-      steps_today: 0,
-      racha: 0,
-      weekly_steps: '[0,0,0,0,0,0,0]',
-      daily_goal: 10000
-    });
-
-    completeLogin(supaUser.id);
+    const profile = await supabaseService.signUp(nombre, email, password);
+    if (!profile) {
+      throw new Error('Te hemos enviado un correo para confirmar la cuenta. Confírmalo y luego inicia sesión.');
+    }
+    completeLogin(profile.id);
   };
 
   const loginUser = async (email, password) => {
-    const cleanEmail = email.trim().toLowerCase();
-    const loggedUser = await supabaseService.login(cleanEmail, password);
-
-    if (!loggedUser) {
+    const profile = await supabaseService.login(email, password);
+    if (!profile) {
       throw new Error('Credenciales incorrectas');
     }
-
-    completeLogin(loggedUser.id);
-  };
-
-  const login = async () => {
-    completeLogin(1);
+    completeLogin(profile.id);
   };
 
   const completeLogin = (id) => {
-    localStorage.setItem('latidos_user_id', id.toString());
     setUserId(id);
     setIsAuthenticated(true);
     fetchData(id);
   };
 
-  const logout = () => {
+  const clearSessionState = () => {
     localStorage.removeItem('latidos_user_id');
+    localStorage.removeItem('latidos_active_code');
     setIsAuthenticated(false);
     setUserId(null);
     setUser(null);
@@ -1108,6 +1011,13 @@ export const LatidosProvider = ({ children }) => {
     setWeeklySteps([0,0,0,0,0,0,0]);
     setTransactions([]);
     setSavedRoutes([]);
+    setActivity([]);
+    setActiveCode(null);
+  };
+
+  const logout = () => {
+    clearSessionState();
+    supabaseService.logout().catch(console.error);
   };
 
   const saveRoute = async (routeData) => {
@@ -1392,7 +1302,7 @@ export const LatidosProvider = ({ children }) => {
       } catch (e) {}
 
       // Refresh current user's data from DB immediately
-      const currentUid = userId || user?.id || parseInt(localStorage.getItem('latidos_user_id'), 10);
+      const currentUid = userId || user?.id || null;
       if (currentUid) {
         try {
           const freshUser = await supabaseService.getUserById(currentUid);
@@ -1473,27 +1383,10 @@ export const LatidosProvider = ({ children }) => {
     }
   };
 
-  const registrarActividad = async (pasos, latidosGanados) => {
+  // La actividad diaria la guarda el servidor al sincronizar los pasos.
+  const registrarActividad = async (pasos) => {
     if (!userId) return;
-    const fecha = getLocalDateStr();
-    try {
-      const updatedAct = await supabaseService.upsertActivity(userId, fecha, pasos, latidosGanados);
-      if (updatedAct) {
-        setActivity(prev => {
-          const cleanDate = (updatedAct.fecha || '').split('T')[0];
-          const exists = prev.some(a => (a.fecha || '').split('T')[0] === cleanDate);
-          const nextActs = exists
-            ? prev.map(a => (a.fecha || '').split('T')[0] === cleanDate ? updatedAct : a)
-            : [updatedAct, ...prev];
-
-          setWeeklySteps(computeWeeklyStepsFromActivity(nextActs, steps));
-          setRacha(computeStreakFromActivity(nextActs, steps, dailyGoal));
-          return nextActs;
-        });
-      }
-    } catch (e) {
-      console.error('Error registering activity in Supabase:', e);
-    }
+    updateSteps(pasos);
   };
 
   const tr = t[language] || t.es;
@@ -1504,7 +1397,7 @@ export const LatidosProvider = ({ children }) => {
       isAuthenticated, user, loading, theme, language, currency, tr,
       activeCode, activeCodeNotification, setActiveCodeNotification,
       generarCodigoCanje, cancelarCodigoCanje,
-      ganarLatidos, canjearLatidos, updateSteps, updateDailyGoal, registrarCanje,
+      ganarLatidos, canjearLatidos, updateSteps, updateDailyGoal,
       savePreferences, toggleTheme, setLanguage: changeLanguage, setCurrency: changeCurrency,
       saveRoute, deleteRoute, updateRoute,
       fetchRecommendedRoutes, addRecommendedRoute, updateRecommendedRoute, deleteRecommendedRoute,
@@ -1515,7 +1408,7 @@ export const LatidosProvider = ({ children }) => {
       currentPassLevel, isPathLimitPaused, clearNormalPath,
       startRouteSession, pauseRouteSession, resumeRouteSession, discardRouteSession,
       addRouteCheckpoint, editRouteCheckpoint, removeRouteCheckpoint, finishRouteSession,
-      login, logout, loginUser, registerUser,
+      logout, loginUser, registerUser,
       fetchAdminStats, fetchAdminUsers, createUser, fetchComercios, createComercio, updateComercio,
       deleteComercio, updateUser, deleteUser, canjearBonoQr, rechazarBono, fetchComercioStats, updateComercioBonos,
       updateComercioHorarios, updateComercioProductos,

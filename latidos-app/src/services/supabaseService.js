@@ -1,25 +1,16 @@
-import { supabase } from '../lib/supabase';
+import { createClient } from '@supabase/supabase-js';
+import { supabase, SUPABASE_URL, SUPABASE_ANON_KEY } from '../lib/supabase';
 
 /**
  * Service for direct Supabase CRUD operations.
  * Pure server-side persistence with real-time support.
  */
 
-async function getNextId(table) {
-  try {
-    const { data } = await supabase
-      .from(table)
-      .select('id')
-      .order('id', { ascending: false })
-      .limit(1);
-
-    if (data && data.length > 0 && typeof data[0].id === 'number') {
-      return data[0].id + 1;
-    }
-    return 1;
-  } catch (e) {
-    return Date.now();
-  }
+// Los ids los genera la base de datos (secuencias). Se quita cualquier id que
+// venga del formulario para no pisar filas de otros usuarios.
+function sinId(payload) {
+  const { id: _id, ...rest } = payload;
+  return rest;
 }
 
 export const DEFAULT_POPULAR_ROUTES = [
@@ -67,67 +58,87 @@ export const DEFAULT_POPULAR_ROUTES = [
 
 export const supabaseService = {
   // ── Auth & Users ──
+  // El inicio de sesión lo hace Supabase Auth: la contraseña nunca se guarda ni
+  // se compara en nuestras tablas.
   async login(email, password) {
     const cleanEmail = email.trim().toLowerCase();
+    const { error } = await supabase.auth.signInWithPassword({ email: cleanEmail, password });
+    if (error) {
+      if ((error.message || '').toLowerCase().includes('email not confirmed')) {
+        throw new Error('Confirma tu correo antes de iniciar sesión.');
+      }
+      throw new Error('Credenciales incorrectas');
+    }
+    return this.getMyProfile();
+  },
+
+  async signUp(nombre, email, password) {
+    const cleanEmail = email.trim().toLowerCase();
+    const { data, error } = await supabase.auth.signUp({
+      email: cleanEmail,
+      password,
+      options: { data: { name: nombre } }
+    });
+    if (error) {
+      if ((error.message || '').toLowerCase().includes('already')) {
+        throw new Error('Ya existe una cuenta con ese correo.');
+      }
+      throw new Error(error.message || 'No se pudo crear la cuenta');
+    }
+    if (!data.session) return null; // Falta confirmar el correo
+    return this.getMyProfile();
+  },
+
+  async logout() {
+    await supabase.auth.signOut();
+  },
+
+  /** Perfil (fila de public.users) del usuario con sesión iniciada, o null. */
+  async getMyProfile() {
+    const { data: { session } } = await supabase.auth.getSession();
+    if (!session) return null;
     const { data, error } = await supabase
       .from('users')
       .select('*')
-      .eq('email', cleanEmail)
-      .eq('password', password)
+      .eq('auth_id', session.user.id)
       .maybeSingle();
-
     if (error) throw error;
     return data;
   },
 
-  async registerUser(userData) {
-    let payload = { ...userData };
-    if (payload.email) payload.email = payload.email.trim().toLowerCase();
-    if (payload.comercio_id !== undefined) {
-      payload.comercio_id = payload.comercio_id && payload.comercio_id !== '' ? parseInt(payload.comercio_id, 10) : null;
-    }
-    if (payload.latidos !== undefined) {
-      payload.latidos = payload.latidos === '' ? 0 : (parseInt(payload.latidos, 10) || 0);
-    }
-    if (payload.steps_today !== undefined) {
-      payload.steps_today = payload.steps_today === '' ? 0 : (parseInt(payload.steps_today, 10) || 0);
-    }
-    if (payload.racha !== undefined) {
-      payload.racha = payload.racha === '' ? 0 : (parseInt(payload.racha, 10) || 0);
-    }
-    if (payload.daily_goal !== undefined) {
-      payload.daily_goal = payload.daily_goal === '' ? 10000 : (parseInt(payload.daily_goal, 10) || 10000);
-    }
+  /**
+   * Un admin crea una cuenta nueva. Se registra con un cliente aparte (sin
+   * guardar sesión) para no cerrar la sesión del admin, y después el admin
+   * ajusta rol, comercio y saldo; las reglas de la base de datos lo comprueban.
+   */
+  async adminCreateUser(userData) {
+    const cleanEmail = userData.email.trim().toLowerCase();
+    const tmp = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+      auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false, storageKey: 'latidos-admin-alta' }
+    });
+    const { error } = await tmp.auth.signUp({
+      email: cleanEmail,
+      password: userData.password,
+      options: { data: { name: userData.name } }
+    });
+    if (error) throw new Error(error.message || 'No se pudo crear la cuenta');
 
-    if (!payload.id) {
-      payload.id = await getNextId('users');
-    }
-
-    const { data, error } = await supabase
+    const { data: perfil, error: selErr } = await supabase
       .from('users')
-      .insert([payload])
-      .select()
-      .single();
+      .select('id')
+      .eq('email', cleanEmail)
+      .maybeSingle();
+    if (selErr) throw selErr;
+    if (!perfil) throw new Error('La cuenta se creó pero no se encontró su perfil.');
 
-    if (error) {
-      // If ID collision, recalculate next ID and retry
-      if (error.code === '23505') {
-        const nextId = await getNextId('users');
-        payload.id = nextId;
-        const retry = await supabase.from('users').insert([payload]).select().single();
-        if (retry.error) throw retry.error;
-        try {
-          await supabase.from('preferences').insert([{ user_id: retry.data.id, theme: 'light', language: 'es', currency: 'EUR' }]);
-        } catch (e) {}
-        return retry.data;
-      }
-      throw error;
-    }
-
-    try {
-      await supabase.from('preferences').insert([{ user_id: data.id, theme: 'light', language: 'es', currency: 'EUR' }]);
-    } catch (e) {}
-    return data;
+    const cambios = {
+      name: userData.name,
+      role: userData.role || 'user',
+      comercio_id: userData.comercio_id ?? null,
+      latidos: userData.latidos ?? 0,
+      racha: userData.racha ?? 0
+    };
+    return this.updateUser(perfil.id, cambios);
   },
 
   async getUserById(id) {
@@ -172,12 +183,8 @@ export const supabaseService = {
   },
 
   async deleteUser(id) {
-    await supabase.from('preferences').delete().eq('user_id', id);
-    await supabase.from('routes').delete().eq('user_id', id);
-    await supabase.from('transactions').delete().eq('user_id', id);
-    await supabase.from('activity').delete().eq('user_id', id);
-    const { error } = await supabase.from('users').delete().eq('id', id);
-    if (error) throw error;
+    const { error } = await supabase.rpc('admin_eliminar_usuario', { p_id: id });
+    if (error) throw new Error(error.message || 'No se pudo eliminar el usuario');
     return true;
   },
 
@@ -221,15 +228,13 @@ export const supabaseService = {
         if (error) throw error;
         return data;
       } else {
-        const nextId = await getNextId('preferences');
-        const payload = {
-          id: nextId,
+        const payload = sinId({
           user_id: userId,
           theme: prefs.theme || 'light',
           language: prefs.language || 'es',
           currency: prefs.currency || 'EUR',
           ...prefs
-        };
+        });
         const { data, error } = await supabase
           .from('preferences')
           .insert([payload])
@@ -268,9 +273,7 @@ export const supabaseService = {
   },
 
   async createComercio(comercioData) {
-    const nextId = await getNextId('comercios');
     const payload = {
-      id: comercioData.id || nextId,
       nombre: comercioData.nombre,
       categoria: comercioData.categoria,
       direccion: comercioData.direccion,
@@ -382,56 +385,35 @@ export const supabaseService = {
     });
   },
 
-  async addTransaction(tx) {
-    let payload = { ...tx };
-    if (!payload.id) {
-      payload.id = await getNextId('transactions');
-    }
-    // Ensure numeric descuento
-    if (typeof payload.descuento !== 'number') {
-      payload.descuento = parseFloat(payload.descuento) || 1;
-    }
-
-    const { data, error } = await supabase
-      .from('transactions')
-      .insert([payload])
-      .select()
-      .single();
-
+  /**
+   * Crea un bono: el servidor comprueba el coste, descuenta los latidos y genera
+   * el QR en una sola operación. Devuelve la transacción creada.
+   */
+  async crearBono(comercioId, coste) {
+    const { data, error } = await supabase.rpc('crear_bono', {
+      p_comercio_id: comercioId,
+      p_coste: coste
+    });
     if (error) {
-      if (error.code === '23505') {
-        payload.id = await getNextId('transactions');
-        const retry = await supabase.from('transactions').insert([payload]).select().single();
-        if (retry.error) throw retry.error;
-        return retry.data;
-      }
-      throw error;
+      const motivos = {
+        LATIDOS_INSUFICIENTES: 'Latidos insuficientes',
+        BONO_ACTIVO: 'Ya tienes un código activo en curso. Espera a que termine o cancélalo.',
+        BONO_NO_VALIDO: 'Este bono ya no está disponible en el comercio.',
+        COMERCIO_NO_ENCONTRADO: 'Este comercio no existe.',
+        COSTE_INVALIDO: 'Este bono no es válido.',
+        NO_AUTENTICADO: 'Inicia sesión para canjear'
+      };
+      const key = Object.keys(motivos).find(k => (error.message || '').includes(k));
+      throw new Error(key ? motivos[key] : 'No se pudo crear el bono. Revisa tu conexión e inténtalo de nuevo.');
     }
-    return data;
+    return Array.isArray(data) ? data[0] : data;
   },
 
-  async updateTransaction(id, updates) {
-    const { data, error } = await supabase
-      .from('transactions')
-      .update(updates)
-      .eq('id', id)
-      .select()
-      .maybeSingle();
-
+  /** Devuelve los latidos de mis bonos caducados sin canjear. */
+  async devolverBonosCaducados() {
+    const { data, error } = await supabase.rpc('devolver_bonos_caducados');
     if (error) throw error;
-    return data;
-  },
-
-  async updateTransactionByCode(code, updates) {
-    const { data, error } = await supabase
-      .from('transactions')
-      .update(updates)
-      .eq('code', code)
-      .select()
-      .maybeSingle();
-
-    if (error) throw error;
-    return data;
+    return data || 0;
   },
 
   async getTransactionByCode(code) {
@@ -525,47 +507,25 @@ export const supabaseService = {
       throw new Error('Este bono ya fue validado y no se puede rechazar.');
     }
 
-    const originalLatidos = Number(tx.latidos_usados) || 0;
-
-    // 1. Mark as rejected / cancelled in Supabase (importe_compra = 0, latidos_usados = 0, descuento = 0)
-    const { data: updated, error: updateErr } = await supabase
-      .from('transactions')
-      .update({
-        importe_compra: 0,
-        latidos_usados: 0,
-        descuento: 0
-      })
-      .eq('id', tx.id)
-      .select()
-      .maybeSingle();
-
-    if (updateErr) throw updateErr;
-
-    // 2. Refund latidos to customer atomically in Supabase
-    let nextLatidos = null;
-    if (tx.user_id && originalLatidos > 0) {
-      const { data: customer } = await supabase
-        .from('users')
-        .select('latidos')
-        .eq('id', tx.user_id)
-        .maybeSingle();
-
-      if (customer) {
-        nextLatidos = (customer.latidos || 0) + originalLatidos;
-        await supabase
-          .from('users')
-          .update({ latidos: nextLatidos })
-          .eq('id', tx.user_id);
+    // Cancelación y devolución de latidos, en el servidor y de una vez
+    const { data, error } = await supabase.rpc('cancelar_bono', { p_tx_id: tx.id });
+    if (error) {
+      if ((error.message || '').includes('BONO_YA_CANJEADO')) {
+        throw new Error('Este bono ya fue validado y no se puede rechazar.');
       }
+      if ((error.message || '').includes('SIN_PERMISO')) {
+        throw new Error('No puedes cancelar este bono.');
+      }
+      throw new Error(error.message || 'No se pudo cancelar el bono');
     }
 
     return {
-      ...(updated || tx),
+      ...tx,
       importe_compra: 0,
       latidos_usados: 0,
       descuento: 0,
-      newLatidos: nextLatidos,
-      refundedAmount: originalLatidos
+      newLatidos: typeof data?.latidos_cliente === 'number' ? data.latidos_cliente : null,
+      refundedAmount: data?.devueltos ?? 0
     };
   },
 
@@ -587,23 +547,7 @@ export const supabaseService = {
 
   async getRecommendedRoutes() {
     try {
-      let adminIds = [0];
-      try {
-        const { data: adminUsers } = await supabase
-          .from('users')
-          .select('id')
-          .in('role', ['admin', 'superadmin']);
-        if (adminUsers && adminUsers.length > 0) {
-          adminIds = [0, ...adminUsers.map(u => u.id)];
-        }
-      } catch (e) {}
-
-      const filterStr = `user_id.in.(${adminIds.join(',')}),user_id.is.null`;
-      const { data, error } = await supabase
-        .from('routes')
-        .select('*')
-        .or(filterStr)
-        .order('id', { ascending: false });
+      const { data, error } = await supabase.rpc('rutas_recomendadas');
 
       if (!error && data && data.length > 0) {
         const parsed = data.map(r => ({
@@ -634,9 +578,7 @@ export const supabaseService = {
   },
 
   async addRecommendedRoute(routeData) {
-    const nextId = await getNextId('routes');
     const payload = {
-      id: routeData.id || nextId,
       user_id: 0,
       name: routeData.name,
       distance: parseFloat(routeData.distance) || 0,
@@ -649,21 +591,11 @@ export const supabaseService = {
     let result = null;
     try {
       const { data, error } = await supabase.from('routes').insert([payload]).select().single();
-      if (error) {
-        if (error.code === '23505') {
-          payload.id = await getNextId('routes');
-          const retry = await supabase.from('routes').insert([payload]).select().single();
-          if (retry.error) throw retry.error;
-          result = retry.data;
-        } else {
-          throw error;
-        }
-      } else {
-        result = data;
-      }
+      if (error) throw error;
+      result = data;
     } catch (err) {
       console.warn('Supabase addRecommendedRoute fallback:', err);
-      result = { ...payload, id: payload.id || Date.now() };
+      result = { ...payload, id: Date.now() };
     }
 
     const formatted = {
@@ -741,9 +673,7 @@ export const supabaseService = {
   },
 
   async addRoute(routeData) {
-    const nextId = await getNextId('routes');
     const payload = {
-      id: routeData.id || nextId,
       user_id: routeData.user_id,
       name: routeData.name,
       distance: routeData.distance,
@@ -754,19 +684,7 @@ export const supabaseService = {
     };
 
     const { data, error } = await supabase.from('routes').insert([payload]).select().single();
-    if (error) {
-      if (error.code === '23505') {
-        payload.id = await getNextId('routes');
-        const retry = await supabase.from('routes').insert([payload]).select().single();
-        if (retry.error) throw retry.error;
-        return {
-          ...retry.data,
-          path: typeof retry.data.path === 'string' ? JSON.parse(retry.data.path || '[]') : (retry.data.path || []),
-          points: typeof retry.data.points === 'string' ? JSON.parse(retry.data.points || '[]') : (retry.data.points || [])
-        };
-      }
-      throw error;
-    }
+    if (error) throw error;
 
     return {
       ...data,
@@ -815,51 +733,23 @@ export const supabaseService = {
     return data || [];
   },
 
-  async upsertActivity(userId, fecha, pasos, latidosGanados) {
-    // Search using both exact match AND date-prefix match (handles timestamp columns)
-    const nextDay = (() => {
-      const [y, m, d] = fecha.split('-').map(Number);
-      const dt = new Date(y, m - 1, d + 1);
-      return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
-    })();
-
-    const { data: existing } = await supabase
-      .from('activity')
-      .select('*')
-      .eq('user_id', userId)
-      .gte('fecha', fecha)
-      .lt('fecha', nextDay)
-      .order('id', { ascending: false })
-      .limit(1)
-      .maybeSingle();
-
-    if (existing) {
-      const updatedPasos = Math.max(existing.pasos || 0, pasos);
-      const computedLatidos = Math.max(
-        Math.floor(updatedPasos / 100),
-        (existing.latidos_ganados || 0) + (latidosGanados || 0)
-      );
-      const { data, error } = await supabase
-        .from('activity')
-        .update({ pasos: updatedPasos, latidos_ganados: computedLatidos })
-        .eq('id', existing.id)
-        .select()
-        .single();
-      if (error) throw error;
-      return data;
-    } else {
-      const computedLatidos = Math.max(Math.floor((pasos || 0) / 100), latidosGanados || 0);
-      const nextId = await getNextId('activity');
-      const { data, error } = await supabase
-        .from('activity')
-        .insert([{ id: nextId, user_id: userId, fecha, pasos, latidos_ganados: computedLatidos }])
-        .select()
-        .single();
-      if (error) throw error;
-      return data;
-    }
+  /**
+   * Envía los pasos que lleva hoy el usuario. El servidor decide cuántos latidos
+   * le tocan (solo la diferencia, con límite por minuto y diario) y devuelve
+   * { pasos, latidos, latidos_sumados, fecha }.
+   */
+  async registrarPasos(pasosHoy) {
+    const { data, error } = await supabase.rpc('registrar_pasos', {
+      p_pasos_hoy: Math.max(0, Math.floor(Number(pasosHoy) || 0))
+    });
+    if (error) throw error;
+    return data;
   },
 
+  async reiniciarPasosSiNuevoDia() {
+    const { error } = await supabase.rpc('reiniciar_pasos_si_nuevo_dia');
+    if (error) throw error;
+  },
 
   // ── Admin Stats ──
   async getAdminStats() {
