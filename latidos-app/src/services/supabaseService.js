@@ -450,67 +450,49 @@ export const supabaseService = {
     return data[0];
   },
 
-  async validateBono(code, comercioId, importe, isAdmin = false) {
-    let cleanCode = (code || '').trim().toUpperCase();
-    if (!cleanCode.startsWith('LAT-') && /^\d+$/.test(cleanCode)) {
-      cleanCode = `LAT-${cleanCode}`;
-    }
-
-    let comercio = null;
-    if (comercioId) {
-      const { data } = await supabase
-        .from('comercios')
-        .select('*')
-        .eq('id', comercioId)
-        .maybeSingle();
-      comercio = data;
-    }
-
-    // Search transaction by code (case-insensitive)
-    const { data: txList, error: txErr } = await supabase
+  async getTransactionByQrToken(token) {
+    const { data, error } = await supabase
       .from('transactions')
       .select('*')
-      .ilike('code', cleanCode)
-      .order('id', { ascending: false });
-
-    if (txErr || !txList || txList.length === 0) {
-      throw new Error(`Código "${cleanCode}" no encontrado. Asegúrate de que el cliente haya generado el código.`);
-    }
-
-    const tx = txList[0];
-
-    // Normalize strings for strict, secure matching
-    const normalize = (str) => (str || '').toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
-    
-    if (comercio && !isAdmin) {
-      const comNorm = normalize(comercio.nombre);
-      const txNorm = normalize(tx.comercio_nombre);
-      
-      const isExactMatch = txNorm === comNorm;
-      if (!isExactMatch) {
-        throw new Error(`Este código pertenece a "${tx.comercio_nombre}", no a "${comercio.nombre}".`);
-      }
-    }
-
-    // Check if already validated with purchase amount
-    if (tx.importe_compra && parseFloat(tx.importe_compra) > 0) {
-      throw new Error(`Este código ya fue validado anteriormente (Compra registrada: ${tx.importe_compra} €).`);
-    }
-
-    // Update transaction with purchase amount
-    const parsedImporte = parseFloat(importe) || 0;
-
-    const { data: updated, error: updateErr } = await supabase
-      .from('transactions')
-      .update({
-        importe_compra: parsedImporte
-      })
-      .eq('id', tx.id)
-      .select()
+      .eq('qr_token', token)
       .maybeSingle();
 
-    if (updateErr) throw updateErr;
-    return updated || { ...tx, importe_compra: parsedImporte };
+    if (error) throw error;
+    return data;
+  },
+
+  /**
+   * Canjea un bono escaneado por QR. La validación (código sin usar, no caducado,
+   * del comercio y del usuario indicados) la hace la función canjear_qr en Supabase
+   * de forma atómica, para que un QR no pueda reutilizarse ni falsificarse.
+   */
+  async canjearQr({ token, comercioId, userId, importe }) {
+    const { data, error } = await supabase.rpc('canjear_qr', {
+      p_token: token,
+      p_comercio_id: comercioId,
+      p_user_id: userId,
+      p_importe: parseFloat(importe)
+    });
+
+    if (error) {
+      const motivos = {
+        QR_INCOMPLETO: 'El QR está incompleto o dañado.',
+        IMPORTE_INVALIDO: 'Introduce un importe de compra mayor que 0.',
+        QR_NO_ENCONTRADO: 'Este QR no corresponde a ningún bono.',
+        QR_USUARIO_NO_COINCIDE: 'El QR no coincide con el usuario que generó el bono.',
+        QR_OTRO_COMERCIO: 'Este bono pertenece a otro comercio.',
+        QR_YA_CANJEADO: 'Este bono ya fue canjeado.',
+        QR_CANCELADO: 'Este bono fue cancelado y sus latidos devueltos.',
+        QR_CADUCADO: 'Este bono ha caducado. El cliente debe generar uno nuevo.',
+        QR_NO_VALIDO: 'Este bono no se puede canjear.'
+      };
+      const key = Object.keys(motivos).find(k => (error.message || '').includes(k));
+      if (!key && (error.code === 'PGRST202' || (error.message || '').includes('canjear_qr'))) {
+        throw new Error('Falta configurar el canje por QR en Supabase (función canjear_qr).');
+      }
+      throw new Error(key ? motivos[key] : (error.message || 'Error al canjear el bono'));
+    }
+    return Array.isArray(data) ? data[0] : data;
   },
 
   async rechazarBono(txIdOrCode) {

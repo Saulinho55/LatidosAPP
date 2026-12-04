@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useLatidos } from '../context/LatidosContext';
+import CanjeQR from '../components/CanjeQR';
 
 const ComercioCanjeCard = ({ comercio, latidos, activeCode, onGenerarCodigo, onCancelarCodigo, tr }) => {
   const [error, setError] = useState('');
@@ -124,18 +125,9 @@ const ComercioCanjeCard = ({ comercio, latidos, activeCode, onGenerarCodigo, onC
           border: '1px dashed var(--color-accent)'
         }}>
           <p style={{ fontFamily: 'var(--font-main)', fontSize: '0.75rem', color: 'var(--color-text-muted)', marginBottom: '0.2rem' }}>
-            {tr?.mostrarAlComercio || 'Muestra este código en la tienda:'}
+            {tr?.mostrarAlComercio || 'Enseña este QR en la tienda:'}
           </p>
-          <p style={{
-            fontFamily: 'monospace',
-            fontSize: '2rem',
-            fontWeight: '800',
-            letterSpacing: '0.15em',
-            color: 'var(--color-accent)',
-            margin: '0.2rem 0'
-          }}>
-            {activeCode.code}
-          </p>
+          <CanjeQR activeCode={activeCode} size={200} />
           <p style={{ fontFamily: 'var(--font-main)', fontSize: '0.8rem', color: 'var(--color-text)', margin: '0.3rem 0 0.8rem' }}>
             {tr?.codigoValidoDurante || 'Código válido durante'}: <strong style={{ color: 'var(--color-accent)', fontSize: '0.95rem' }}>{mins}:{secs}</strong>
           </p>
@@ -368,22 +360,10 @@ const Cartera = () => {
             {activeCode.descuento} • -{activeCode.latidosUsados} ❤
           </p>
 
-          <div style={{
-            backgroundColor: 'var(--color-card-alt)',
-            borderRadius: '1rem',
-            padding: '0.6rem',
-            fontFamily: 'monospace',
-            fontSize: '2.2rem',
-            fontWeight: '800',
-            color: 'var(--color-accent)',
-            letterSpacing: '0.15em',
-            margin: '0.4rem 0 0.8rem'
-          }}>
-            {activeCode.code}
-          </div>
+          <CanjeQR activeCode={activeCode} size={220} />
 
           <p style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', marginBottom: '0.8rem' }}>
-            {tr?.mostrarAlComercio || 'Muestra este código en la tienda antes de que expire.'}
+            {tr?.mostrarAlComercio || 'Enseña este QR en la tienda antes de que caduque.'}
           </p>
 
           <button

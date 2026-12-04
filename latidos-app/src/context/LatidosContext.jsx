@@ -5,6 +5,7 @@ import { haversineDistance } from '../hooks/useGeolocation';
 import { evaluatePointPass } from '../utils/routePathPasses';
 import { getLocalDateStr, computeWeeklyStepsFromActivity, computeStreakFromActivity } from '../utils/dateUtils';
 import { t } from '../i18n';
+import { generarIdCanje } from '../utils/canjeQr';
 
 const LatidosContext = createContext(null);
 
@@ -799,31 +800,25 @@ export const LatidosProvider = ({ children }) => {
       return { success: false, error: 'Latidos insuficientes' };
     }
 
-    const ok = canjearLatidos(latidosRequeridos);
-    if (!ok) return { success: false, error: 'Error al canjear latidos' };
+    const currentUid = userId || user?.id || parseInt(localStorage.getItem('latidos_user_id'), 10);
+    const comercioId = Number(comercio?.id);
+    if (!currentUid) {
+      return { success: false, error: 'Inicia sesión para canjear' };
+    }
+    if (!Number.isInteger(comercioId) || comercioId <= 0) {
+      return { success: false, error: 'Este comercio no tiene identificador válido' };
+    }
 
-    // High entropy cryptographic code generator (6 alphanumeric chars, zero collisions)
-    const generateSecureCode = () => {
-      const charset = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-      const array = new Uint8Array(6);
-      if (typeof window !== 'undefined' && window.crypto && window.crypto.getRandomValues) {
-        window.crypto.getRandomValues(array);
-      } else {
-        for (let i = 0; i < 6; i++) array[i] = Math.floor(Math.random() * 256);
-      }
-      let codeStr = '';
-      for (let i = 0; i < 6; i++) {
-        codeStr += charset[array[i] % charset.length];
-      }
-      return `LAT-${codeStr}`;
-    };
+    // Identificador aleatorio del canje (UUID criptográfico). Va dentro del QR junto
+    // con el ID del comercio y el del usuario.
+    let qrToken;
+    try {
+      qrToken = generarIdCanje();
+    } catch (e) {
+      return { success: false, error: e.message };
+    }
+    const expiresAt = Date.now() + 600 * 1000; // 10 minutos
 
-    const code = generateSecureCode();
-    const now = Date.now();
-    const expiresAt = now + 600 * 1000; // 10 minutes
-
-    const currentUid = userId || parseInt(localStorage.getItem('latidos_user_id'), 10) || 1;
-    
     // Ensure numeric descuento for Supabase schema
     let descuentoNum = 0;
     if (typeof bono?.descuento === 'number') descuentoNum = bono.descuento;
@@ -832,30 +827,44 @@ export const LatidosProvider = ({ children }) => {
     else if (parseFloat(comercio?.descuento)) descuentoNum = parseFloat(comercio.descuento);
     else descuentoNum = Math.max(1, Math.round(latidosRequeridos / 100));
 
-    let txId = null;
     const txData = {
       user_id: currentUid,
+      comercio_id: comercioId,
       comercio_nombre: comercio.nombre,
       comercio_emoji: comercio.emoji || '🏪',
-      code,
+      code: qrToken,
+      qr_token: qrToken,
       latidos_usados: latidosRequeridos,
       descuento: descuentoNum,
       importe_compra: null,
+      expires_at: new Date(expiresAt).toISOString(),
       fecha: new Date().toISOString()
     };
 
+    // El canje debe quedar guardado en Supabase antes de descontar latidos:
+    // sin el registro, el comercio no podría validar el QR.
+    let supaTx = null;
     try {
-      const supaTx = await supabaseService.addTransaction(txData);
-      if (supaTx) {
-        txId = supaTx.id;
-        setTransactions(prev => [supaTx, ...prev]);
-      }
+      supaTx = await supabaseService.addTransaction(txData);
     } catch (e) {
-      console.error('Error generating canje code in Supabase:', e);
+      console.error('Error generating canje QR in Supabase:', e);
+    }
+    if (!supaTx) {
+      return { success: false, error: 'No se pudo crear el bono. Revisa tu conexión e inténtalo de nuevo.' };
     }
 
+    const ok = canjearLatidos(latidosRequeridos);
+    if (!ok) {
+      supabaseService.updateTransaction(supaTx.id, { importe_compra: 0, latidos_usados: 0, descuento: 0 }).catch(console.error);
+      return { success: false, error: 'Error al canjear latidos' };
+    }
+    setTransactions(prev => [supaTx, ...prev]);
+
     const newActiveCode = {
-      code,
+      code: qrToken,
+      qrToken,
+      comercioId,
+      userId: currentUid,
       comercioNombre: comercio.nombre,
       comercioEmoji: comercio.emoji || '🏪',
       latidosUsados: latidosRequeridos,
@@ -863,7 +872,7 @@ export const LatidosProvider = ({ children }) => {
       descuentoValor: descuentoNum,
       expiresAt,
       createdAt: new Date().toISOString(),
-      txId
+      txId: supaTx.id
     };
 
     setActiveCode(newActiveCode);
@@ -1307,32 +1316,48 @@ export const LatidosProvider = ({ children }) => {
   };
 
   // ── Comercio Extra ──
-  const validarBono = async (codigo, importe) => {
+  const resolverComercioId = async () => {
+    if (user?.comercio_id) return Number(user.comercio_id);
+    try {
+      const cList = await supabaseService.getComercios();
+      const match = cList.find(c =>
+        (c.email && user?.email && c.email.toLowerCase() === user.email.toLowerCase()) ||
+        (c.nombre && user?.name && c.nombre.toLowerCase() === user.name.toLowerCase())
+      );
+      if (match) return Number(match.id);
+    } catch (e) {}
+    return null;
+  };
+
+  /**
+   * Canjea un bono a partir del QR escaneado en el panel de comercio.
+   * qr = { token, comercioId, userId } leído del QR.
+   */
+  const canjearBonoQr = async (qr, importe) => {
     const isAdmin = user?.role === 'admin' || user?.role === 'superadmin';
-    let comId = user?.comercio_id;
-    if (!comId && !isAdmin) {
-      try {
-        const cList = await supabaseService.getComercios();
-        const match = cList.find(c => 
-          (c.email && user?.email && c.email.toLowerCase() === user.email.toLowerCase()) ||
-          (c.nombre && user?.name && c.nombre.toLowerCase() === user.name.toLowerCase())
-        );
-        if (match) {
-          comId = match.id;
-        }
-      } catch (e) {}
+    let comId = await resolverComercioId();
+    if (!comId) {
+      if (!isAdmin) return { success: false, error: 'Tu cuenta no está vinculada a ningún comercio.' };
+      comId = qr.comercioId;
+    }
+    if (!isAdmin && Number(qr.comercioId) !== Number(comId)) {
+      return { success: false, error: 'Este bono pertenece a otro comercio.' };
     }
 
     try {
-      const updatedTx = await supabaseService.validateBono(codigo, comId, importe, isAdmin);
+      const updatedTx = await supabaseService.canjearQr({
+        token: qr.token,
+        comercioId: isAdmin ? qr.comercioId : comId,
+        userId: qr.userId,
+        importe
+      });
 
-      // If activeCode matches this validated code, clear it
+      // Si el bono activo de este dispositivo es el canjeado, se limpia
       try {
-        const cleanCode = (codigo || '').trim().toUpperCase();
         const saved = localStorage.getItem('latidos_active_code');
         if (saved) {
           const parsed = JSON.parse(saved);
-          if (parsed && (parsed.code === cleanCode || parsed.code === `LAT-${cleanCode}`)) {
+          if (parsed && parsed.qrToken === qr.token) {
             setActiveCode(null);
             localStorage.removeItem('latidos_active_code');
           }
@@ -1341,7 +1366,7 @@ export const LatidosProvider = ({ children }) => {
 
       return { success: true, data: updatedTx };
     } catch (e) {
-      return { success: false, error: e.message || 'Error al validar el bono' };
+      return { success: false, error: e.message || 'Error al canjear el bono' };
     }
   };
 
@@ -1492,7 +1517,7 @@ export const LatidosProvider = ({ children }) => {
       addRouteCheckpoint, editRouteCheckpoint, removeRouteCheckpoint, finishRouteSession,
       login, logout, loginUser, registerUser,
       fetchAdminStats, fetchAdminUsers, createUser, fetchComercios, createComercio, updateComercio,
-      deleteComercio, updateUser, deleteUser, validarBono, rechazarBono, fetchComercioStats, updateComercioBonos,
+      deleteComercio, updateUser, deleteUser, canjearBonoQr, rechazarBono, fetchComercioStats, updateComercioBonos,
       updateComercioHorarios, updateComercioProductos,
       registrarActividad
     }}>
