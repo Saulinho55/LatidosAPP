@@ -1,6 +1,9 @@
 import { createClient } from '@supabase/supabase-js';
 import { supabase, SUPABASE_URL, SUPABASE_ANON_KEY } from '../lib/supabase';
 
+// Coordenada opcional: vacío o no numérico se guarda como null
+const toCoord = (v) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
+
 /**
  * Service for direct Supabase CRUD operations.
  * Pure server-side persistence with real-time support.
@@ -291,8 +294,9 @@ export const supabaseService = {
       nombre: comercioData.nombre,
       categoria: comercioData.categoria,
       direccion: comercioData.direccion,
-      lat: parseFloat(comercioData.lat),
-      lon: parseFloat(comercioData.lon),
+      lat: toCoord(comercioData.lat),
+      lon: toCoord(comercioData.lon),
+      ...(comercioData.maps_url !== undefined ? { maps_url: comercioData.maps_url || null } : {}),
       // Descuento y latidos ya no se piden al crear el comercio: será el propio
       // negocio quien defina sus bonos (descuento o regalo). Se guardan valores neutros.
       descuento: comercioData.descuento !== undefined && comercioData.descuento !== '' ? parseFloat(comercioData.descuento) : 0,
@@ -320,8 +324,9 @@ export const supabaseService = {
     if (comercioData.nombre !== undefined) payload.nombre = comercioData.nombre;
     if (comercioData.categoria !== undefined) payload.categoria = comercioData.categoria;
     if (comercioData.direccion !== undefined) payload.direccion = comercioData.direccion;
-    if (comercioData.lat !== undefined) payload.lat = parseFloat(comercioData.lat);
-    if (comercioData.lon !== undefined) payload.lon = parseFloat(comercioData.lon);
+    if (comercioData.lat !== undefined) payload.lat = toCoord(comercioData.lat);
+    if (comercioData.lon !== undefined) payload.lon = toCoord(comercioData.lon);
+    if (comercioData.maps_url !== undefined) payload.maps_url = comercioData.maps_url || null;
     if (comercioData.descuento !== undefined) payload.descuento = parseFloat(comercioData.descuento);
     if (comercioData.latidosNecesarios !== undefined || comercioData.latidos_necesarios !== undefined) {
       payload.latidos_necesarios = parseInt(comercioData.latidosNecesarios || comercioData.latidos_necesarios, 10);

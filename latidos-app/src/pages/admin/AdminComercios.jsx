@@ -1,9 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useLatidos } from '../../context/LatidosContext';
 import ComercioIcon from '../../components/ComercioIcon';
+import UbicacionPicker from '../../components/UbicacionPicker';
+import { tieneCoordenadas, coordenadasDeEnlaceMaps, esEnlaceCortoMaps, buscarDireccion } from '../../utils/ubicacion';
 
 const EMPTY_FORM = {
-  nombre: '', categoria: '', direccion: '', lat: '', lon: '',
+  nombre: '', categoria: '', direccion: '', maps_url: '', lat: '', lon: '',
   color: '#5E000E', emoji: '🏪', icono_url: ''
 };
 
@@ -22,6 +24,8 @@ const AdminComercios = () => {
   const [uploading, setUploading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [aviso, setAviso] = useState(null); // { tipo: 'ok' | 'error', texto }
+  const [ubicNota, setUbicNota] = useState(null); // mensaje bajo el mapa
+  const [buscando, setBuscando] = useState(false);
   const fileInputRef = useRef(null);
 
   const loadComercios = async () => {
@@ -39,6 +43,37 @@ const AdminComercios = () => {
     setFormData(EMPTY_FORM);
     setIconMode('emoji');
     setIconTouched(false);
+    setUbicNota(null);
+  };
+
+  const setCoords = (p, nota = null) => {
+    setFormData(f => ({ ...f, lat: p ? String(p.lat) : '', lon: p ? String(p.lon) : '' }));
+    setUbicNota(nota);
+  };
+
+  const handleMapsUrl = (url) => {
+    setFormData(f => ({ ...f, maps_url: url }));
+    if (!url.trim()) { setUbicNota(null); return; }
+    const p = coordenadasDeEnlaceMaps(url);
+    if (p) {
+      setCoords(p, '📍 Ubicación sacada del enlace de Google Maps.');
+    } else if (esEnlaceCortoMaps(url)) {
+      setUbicNota('Este enlace corto no trae la ubicación dentro. Se guardará igual; para colocar el pin, toca el mapa, busca la dirección o abre el enlace y copia la URL larga de la barra del navegador.');
+    } else {
+      setUbicNota('No he encontrado coordenadas en el enlace. Se guardará igual; toca el mapa para colocar el pin.');
+    }
+  };
+
+  const handleBuscarDireccion = async () => {
+    setBuscando(true);
+    try {
+      const p = await buscarDireccion(formData.direccion);
+      if (p) setCoords(p, '📍 Ubicación encontrada por la dirección. Revisa el pin y muévelo si hace falta.');
+      else setUbicNota('No he encontrado esa dirección. Prueba a añadir la ciudad (ej: «…, Telde») o toca el mapa.');
+    } catch {
+      setUbicNota('No se pudo buscar la dirección ahora mismo. Toca el mapa para colocar el pin.');
+    }
+    setBuscando(false);
   };
 
   const handleFile = async (e) => {
@@ -71,12 +106,22 @@ const AdminComercios = () => {
       setAviso({ tipo: 'error', texto: 'Sube una imagen o cambia a «Emoji y color».' });
       return;
     }
+    if (!formData.direccion.trim() && !formData.maps_url.trim() && !tieneCoordenadas(formData)) {
+      setAviso({ tipo: 'error', texto: 'Pon al menos la dirección, el enlace de Google Maps o marca el sitio en el mapa.' });
+      return;
+    }
+    let coords = tieneCoordenadas(formData) ? { lat: Number(formData.lat), lon: Number(formData.lon) } : null;
+    // Si solo hay dirección, intentamos ubicarla para que salga en el mapa
+    if (!coords && formData.direccion.trim()) {
+      try { coords = await buscarDireccion(formData.direccion); } catch { coords = null; }
+    }
     const dataToSend = {
       nombre: formData.nombre,
       categoria: formData.categoria,
-      direccion: formData.direccion,
-      lat: parseFloat(formData.lat),
-      lon: parseFloat(formData.lon),
+      direccion: formData.direccion.trim(),
+      maps_url: formData.maps_url.trim() || null,
+      lat: coords ? coords.lat : null,
+      lon: coords ? coords.lon : null,
       color: formData.color,
       emoji: formData.emoji || '🏪'
     };
@@ -92,7 +137,7 @@ const AdminComercios = () => {
     setSaving(false);
 
     if (success) {
-      setAviso({ tipo: 'ok', texto: `Comercio ${editingId ? 'actualizado' : 'añadido'} con éxito.` });
+      setAviso({ tipo: 'ok', texto: `Comercio ${editingId ? 'actualizado' : 'añadido'} con éxito.${coords ? '' : ' Aún no tiene ubicación en el mapa.'}` });
       resetForm();
       loadComercios();
     } else {
@@ -104,11 +149,13 @@ const AdminComercios = () => {
     setEditingId(c.id);
     setFormData({
       nombre: c.nombre || '', categoria: c.categoria || '', direccion: c.direccion || '',
+      maps_url: c.maps_url || '',
       lat: c.lat ?? '', lon: c.lon ?? '',
       color: c.color || '#5E000E', emoji: c.emoji || '🏪', icono_url: c.icono_url || ''
     });
     setIconMode(c.icono_url ? 'imagen' : 'emoji');
     setIconTouched(false);
+    setUbicNota(null);
     setAviso(null);
     setShowForm(true);
   };
@@ -195,9 +242,49 @@ const AdminComercios = () => {
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
             <input required placeholder="Nombre" value={formData.nombre} onChange={e => setFormData({ ...formData, nombre: e.target.value })} style={inputStyle} />
             <input required placeholder="Categoría" value={formData.categoria} onChange={e => setFormData({ ...formData, categoria: e.target.value })} style={inputStyle} />
-            <input required placeholder="Dirección" value={formData.direccion} onChange={e => setFormData({ ...formData, direccion: e.target.value })} style={{ ...inputStyle, gridColumn: '1 / -1' }} />
-            <input required type="number" step="any" placeholder="Latitud" value={formData.lat} onChange={e => setFormData({ ...formData, lat: e.target.value })} style={inputStyle} />
-            <input required type="number" step="any" placeholder="Longitud" value={formData.lon} onChange={e => setFormData({ ...formData, lon: e.target.value })} style={inputStyle} />
+          </div>
+
+          {/* Ubicación: dirección, enlace de Google Maps o pin en el mapa (todo opcional, al menos uno) */}
+          <div style={{ border: '1px solid var(--color-border)', borderRadius: '1rem', padding: '1rem', display: 'flex', flexDirection: 'column', gap: '0.7rem' }}>
+            <div>
+              <p style={{ fontFamily: 'var(--font-main)', fontWeight: '700', color: 'var(--color-text)', fontSize: '0.95rem', margin: 0 }}>Ubicación</p>
+              <p style={{ fontFamily: 'var(--font-main)', color: 'var(--color-text-muted)', fontSize: '0.75rem', margin: 0 }}>
+                Rellena lo que tengas: la dirección, el enlace de Google Maps o toca el mapa.
+              </p>
+            </div>
+            <div style={{ display: 'flex', gap: '0.5rem' }}>
+              <input placeholder="Dirección (opcional)" value={formData.direccion} onChange={e => setFormData({ ...formData, direccion: e.target.value })} style={{ ...inputStyle, flex: 1 }} />
+              <button
+                type="button"
+                disabled={!formData.direccion.trim() || buscando}
+                onClick={handleBuscarDireccion}
+                title="Buscar la dirección en el mapa"
+                style={{ ...inputStyle, width: 'auto', whiteSpace: 'nowrap', cursor: formData.direccion.trim() ? 'pointer' : 'not-allowed', opacity: formData.direccion.trim() ? 1 : 0.5, fontWeight: '600' }}
+              >
+                {buscando ? 'Buscando…' : '🔎 Ubicar'}
+              </button>
+            </div>
+            <input
+              type="url"
+              placeholder="Enlace de Google Maps (opcional)"
+              value={formData.maps_url}
+              onChange={e => handleMapsUrl(e.target.value)}
+              style={inputStyle}
+            />
+            <UbicacionPicker lat={formData.lat} lon={formData.lon} onChange={(p) => setCoords(p, '📍 Pin colocado en el mapa.')} />
+            {ubicNota && (
+              <p style={{ fontFamily: 'var(--font-main)', color: 'var(--color-text-muted)', fontSize: '0.78rem', margin: 0 }}>{ubicNota}</p>
+            )}
+            <details>
+              <summary style={{ fontFamily: 'var(--font-main)', color: 'var(--color-text-muted)', fontSize: '0.78rem', cursor: 'pointer' }}>
+                Coordenadas (opcional){tieneCoordenadas(formData) ? `: ${Number(formData.lat).toFixed(5)}, ${Number(formData.lon).toFixed(5)}` : ''}
+              </summary>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr auto', gap: '0.5rem', marginTop: '0.5rem' }}>
+                <input type="number" step="any" placeholder="Latitud" value={formData.lat} onChange={e => setFormData({ ...formData, lat: e.target.value })} style={inputStyle} />
+                <input type="number" step="any" placeholder="Longitud" value={formData.lon} onChange={e => setFormData({ ...formData, lon: e.target.value })} style={inputStyle} />
+                <button type="button" onClick={() => setCoords(null)} style={{ ...inputStyle, width: 'auto', cursor: 'pointer' }}>Quitar</button>
+              </div>
+            </details>
           </div>
 
           {/* Icono del comercio */}
@@ -338,7 +425,10 @@ const AdminComercios = () => {
             <ComercioIcon comercio={c} size={45} />
             <div style={{ flex: 1 }}>
               <p style={{ fontFamily: 'var(--font-display)', fontWeight: '600', color: 'var(--color-text)', fontSize: '1.05rem' }}>{c.nombre}</p>
-              <p style={{ fontFamily: 'var(--font-main)', color: 'var(--color-text-muted)', fontSize: '0.8rem' }}>{c.categoria} • {c.direccion}</p>
+              <p style={{ fontFamily: 'var(--font-main)', color: 'var(--color-text-muted)', fontSize: '0.8rem' }}>{[c.categoria, c.direccion].filter(Boolean).join(' • ')}</p>
+              {!tieneCoordenadas(c) && (
+                <p style={{ fontFamily: 'var(--font-main)', color: '#e67e22', fontSize: '0.72rem', marginTop: '0.2rem' }}>⚠️ Sin ubicación en el mapa</p>
+              )}
             </div>
             <div style={{ display: 'flex', gap: '0.5rem', justifyContent: 'flex-end' }}>
               <button onClick={() => handleEdit(c)} aria-label={`Editar ${c.nombre}`} style={{ background: 'none', border: 'none', cursor: 'pointer', fontSize: '1rem' }}>✏️</button>

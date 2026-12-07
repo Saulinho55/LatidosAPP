@@ -1,0 +1,57 @@
+// Utilidades para la ubicación de los comercios.
+
+/** true si el comercio tiene coordenadas válidas para pintarlo en el mapa. */
+export const tieneCoordenadas = (c) =>
+  c != null &&
+  c.lat !== null && c.lat !== '' && c.lon !== null && c.lon !== '' &&
+  Number.isFinite(Number(c.lat)) && Number.isFinite(Number(c.lon)) &&
+  Math.abs(Number(c.lat)) <= 90 && Math.abs(Number(c.lon)) <= 180;
+
+/** true si el texto parece un enlace corto de Google Maps (sin coordenadas dentro). */
+export const esEnlaceCortoMaps = (url = '') =>
+  /(maps\.app\.goo\.gl|goo\.gl\/maps|g\.co\/kgs)/i.test(url);
+
+/**
+ * Saca las coordenadas de un enlace de Google Maps.
+ * Soporta .../@28.0,-15.4,17z, ...!3d28.0!4d-15.4, ?q=28.0,-15.4, ?ll=, ?destination=, ?query=.
+ * Devuelve { lat, lon } o null.
+ */
+export const coordenadasDeEnlaceMaps = (url = '') => {
+  if (!url) return null;
+  let texto = url.trim();
+  try { texto = decodeURIComponent(texto); } catch { /* se usa tal cual */ }
+  const num = '(-?\\d{1,3}(?:\\.\\d+)?)';
+  const patrones = [
+    new RegExp(`!3d${num}!4d${num}`),                                   // punto exacto del sitio
+    new RegExp(`[?&](?:q|query|ll|destination|center|daddr)=${num},\\s*${num}`),
+    new RegExp(`@${num},${num}`)                                         // centro de la vista
+  ];
+  for (const re of patrones) {
+    const m = texto.match(re);
+    if (m) {
+      const p = { lat: parseFloat(m[1]), lon: parseFloat(m[2]) };
+      if (tieneCoordenadas(p)) return p;
+    }
+  }
+  return null;
+};
+
+/** Busca una dirección en OpenStreetMap (Nominatim). Devuelve { lat, lon } o null. */
+export const buscarDireccion = async (direccion) => {
+  if (!direccion?.trim()) return null;
+  const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=es&accept-language=es&q=${encodeURIComponent(direccion.trim())}`;
+  const res = await fetch(url, { headers: { Accept: 'application/json' } });
+  if (!res.ok) return null;
+  const data = await res.json();
+  if (!Array.isArray(data) || data.length === 0) return null;
+  const p = { lat: parseFloat(data[0].lat), lon: parseFloat(data[0].lon) };
+  return tieneCoordenadas(p) ? p : null;
+};
+
+/** Enlace para abrir el comercio en Google Maps: el guardado o uno hecho con sus coordenadas. */
+export const enlaceMapsDe = (c) => {
+  if (c?.maps_url) return c.maps_url;
+  if (tieneCoordenadas(c)) return `https://www.google.com/maps/search/?api=1&query=${c.lat},${c.lon}`;
+  if (c?.direccion) return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(c.direccion)}`;
+  return null;
+};
