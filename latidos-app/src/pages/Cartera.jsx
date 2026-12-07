@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useLatidos } from '../context/LatidosContext';
 import CanjeQR from '../components/CanjeQR';
+import ComercioIcon from '../components/ComercioIcon';
 
 const ComercioCanjeCard = ({ comercio, latidos, activeCode, onGenerarCodigo, onCancelarCodigo, tr }) => {
   const [error, setError] = useState('');
@@ -62,7 +63,7 @@ const ComercioCanjeCard = ({ comercio, latidos, activeCode, onGenerarCodigo, onC
           color: 'var(--color-text)',
           margin: 0
         }}>
-          {comercio.emoji || '🏪'} {comercio.nombre}
+          <ComercioIcon comercio={comercio} size={24} plain /> {comercio.nombre}
         </p>
       </div>
 

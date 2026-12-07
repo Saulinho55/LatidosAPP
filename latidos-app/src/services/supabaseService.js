@@ -272,6 +272,20 @@ export const supabaseService = {
     }));
   },
 
+  /** Sube la imagen del icono de un comercio al bucket «icons» y devuelve su URL pública. */
+  async uploadComercioIcon(file) {
+    const ext = (file.name.split('.').pop() || 'png').toLowerCase().replace(/[^a-z0-9]/g, '') || 'png';
+    const path = `comercios/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
+    const { error } = await supabase.storage.from('icons').upload(path, file, {
+      cacheControl: '31536000',
+      upsert: false,
+      contentType: file.type || undefined
+    });
+    if (error) throw error;
+    const { data } = supabase.storage.from('icons').getPublicUrl(path);
+    return data.publicUrl;
+  },
+
   async createComercio(comercioData) {
     const payload = {
       nombre: comercioData.nombre,
@@ -279,10 +293,15 @@ export const supabaseService = {
       direccion: comercioData.direccion,
       lat: parseFloat(comercioData.lat),
       lon: parseFloat(comercioData.lon),
-      descuento: parseFloat(comercioData.descuento),
-      latidos_necesarios: parseInt(comercioData.latidosNecesarios || comercioData.latidos_necesarios, 10),
+      // Descuento y latidos ya no se piden al crear el comercio: será el propio
+      // negocio quien defina sus bonos (descuento o regalo). Se guardan valores neutros.
+      descuento: comercioData.descuento !== undefined && comercioData.descuento !== '' ? parseFloat(comercioData.descuento) : 0,
+      latidos_necesarios: (comercioData.latidosNecesarios || comercioData.latidos_necesarios)
+        ? parseInt(comercioData.latidosNecesarios || comercioData.latidos_necesarios, 10)
+        : 200,
       color: comercioData.color || '#000000',
       emoji: comercioData.emoji || '🏪',
+      ...(comercioData.icono_url !== undefined ? { icono_url: comercioData.icono_url || null } : {}),
       bonos: typeof comercioData.bonos === 'string' ? comercioData.bonos : JSON.stringify(comercioData.bonos || []),
       horario: typeof comercioData.horario === 'string' ? comercioData.horario : JSON.stringify(comercioData.horario || {}),
       vacaciones: typeof comercioData.vacaciones === 'string' ? comercioData.vacaciones : JSON.stringify(comercioData.vacaciones || {}),
@@ -309,6 +328,7 @@ export const supabaseService = {
     }
     if (comercioData.color !== undefined) payload.color = comercioData.color;
     if (comercioData.emoji !== undefined) payload.emoji = comercioData.emoji;
+    if (comercioData.icono_url !== undefined) payload.icono_url = comercioData.icono_url || null;
     if (comercioData.bonos !== undefined) {
       payload.bonos = typeof comercioData.bonos === 'string' ? comercioData.bonos : JSON.stringify(comercioData.bonos || []);
     }
