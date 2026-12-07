@@ -9,6 +9,7 @@ import { getComerciosProductsList } from '../data/defaultProducts';
 import { getLocalDateStr } from '../utils/dateUtils';
 import CanjeQR from '../components/CanjeQR';
 import ComercioIcon from '../components/ComercioIcon';
+import { tieneCoordenadas, enlaceMapsDe } from '../utils/ubicacion';
 
 // Fix Leaflet default icon missing in bundlers
 delete L.Icon.Default.prototype._getIconUrl;
@@ -911,6 +912,22 @@ const ComercioModal = ({ comercio, onClose, latidos, activeCode, onGenerarCodigo
                       📍 {tr?.comoLlegar || 'Trazar ruta caminando'}
                     </button>
                   )}
+                  {!tieneCoordenadas(comercio) && enlaceMapsDe(comercio) && (
+                    <a
+                      href={enlaceMapsDe(comercio)}
+                      target="_blank"
+                      rel="noreferrer"
+                      style={{
+                        display: 'block', textAlign: 'center', textDecoration: 'none',
+                        backgroundColor: 'white', color: 'var(--color-accent)',
+                        border: '1.5px solid var(--color-accent)', width: '100%', boxSizing: 'border-box',
+                        padding: '0.85rem', borderRadius: '2rem',
+                        fontFamily: 'var(--font-main)', fontWeight: '700', fontSize: '0.9rem'
+                      }}
+                    >
+                      🗺️ Ver en Google Maps
+                    </a>
+                  )}
                   <button
                     onClick={handleGenerar}
                     disabled={hasOtherActiveCode || (!puedeCanjear && user?.role !== 'admin')}
@@ -1100,6 +1117,7 @@ const Tiendas = () => {
 
   const handleSelectComercio = (comercio) => {
     setSelectedShop(comercio);
+    if (!tieneCoordenadas(comercio)) return; // sin ubicación: solo se abre la ficha
     setMapCenter([comercio.lat, comercio.lon]);
     setMapZoom(17);
     // Scroll al mapa
@@ -1191,7 +1209,7 @@ const Tiendas = () => {
             })} />
           )}
 
-          {comercios.map(c => (
+          {comercios.filter(tieneCoordenadas).map(c => (
             <Marker
               key={c.id}
               position={[c.lat, c.lon]}
@@ -1215,7 +1233,7 @@ const Tiendas = () => {
                         📍 Trazar ruta
                       </button>
                       <a
-                        href={`https://www.google.com/maps/dir/?api=1&destination=${c.lat},${c.lon}`}
+                        href={c.maps_url || `https://www.google.com/maps/dir/?api=1&destination=${c.lat},${c.lon}`}
                         target="_blank" rel="noreferrer"
                         onClick={(e) => e.stopPropagation()}
                         style={{
@@ -1407,7 +1425,7 @@ const Tiendas = () => {
           user={user}
           onClose={() => setSelectedShop(null)}
           tr={tr}
-          onTrazarRuta={activeRoute ? null : () => {
+          onTrazarRuta={activeRoute || !tieneCoordenadas(selectedShop) ? null : () => {
             handleTrazarRuta(selectedShop);
             setSelectedShop(null); // Close modal to show the map
           }}
