@@ -21,8 +21,13 @@ export const coordenadasDeEnlaceMaps = (url = '') => {
   let texto = url.trim();
   try { texto = decodeURIComponent(texto); } catch { /* se usa tal cual */ }
   const num = '(-?\\d{1,3}(?:\\.\\d+)?)';
+  // Punto exacto del sitio: si hay varios (!3d…!4d…), el último es el lugar elegido
+  const exactos = [...texto.matchAll(new RegExp(`!3d${num}!4d${num}`, 'g'))];
+  for (const m of exactos.reverse()) {
+    const p = { lat: parseFloat(m[1]), lon: parseFloat(m[2]) };
+    if (tieneCoordenadas(p)) return p;
+  }
   const patrones = [
-    new RegExp(`!3d${num}!4d${num}`),                                   // punto exacto del sitio
     new RegExp(`[?&](?:q|query|ll|destination|center|daddr)=${num},\\s*${num}`),
     new RegExp(`@${num},${num}`)                                         // centro de la vista
   ];
@@ -59,3 +64,29 @@ export const enlaceMapsDe = (c) => {
 /** true si el comercio ofrece algo que canjear: bonos propios o un descuento general mayor que 0. */
 export const tieneRecompensas = (c) =>
   (Array.isArray(c?.bonos) && c.bonos.length > 0) || Number(c?.descuento) > 0;
+
+/** Nombre del lugar en un enlace de Google Maps (…/maps/place/Mercado+Municipal+Telde/…) o ''. */
+export const nombreLugarDeEnlaceMaps = (url = '') => {
+  const m = (url || '').match(/\/maps\/place\/([^/@?]+)/);
+  if (!m) return '';
+  let nombre = m[1].replace(/\+/g, ' ');
+  try { nombre = decodeURIComponent(nombre); } catch { /* tal cual */ }
+  return nombre.trim();
+};
+
+/** Dirección legible a partir de coordenadas (OpenStreetMap). Devuelve '' si no la encuentra. */
+export const direccionDeCoordenadas = async (lat, lon) => {
+  if (!tieneCoordenadas({ lat, lon })) return '';
+  const url = `https://nominatim.openstreetmap.org/reverse?format=json&zoom=18&addressdetails=1&accept-language=es&lat=${lat}&lon=${lon}`;
+  const res = await fetch(url, { headers: { Accept: 'application/json' } });
+  if (!res.ok) return '';
+  const d = await res.json();
+  const a = d?.address || {};
+  const calle = [a.road || a.pedestrian || a.square || a.footway, a.house_number].filter(Boolean).join(', ');
+  const lugar = a.town || a.city || a.village || a.municipality || '';
+  const texto = [calle, lugar].filter(Boolean).join(', ');
+  return texto || (d?.display_name || '').split(',').slice(0, 3).join(',').trim();
+};
+
+/** Texto de dirección para mostrar: la guardada o, si falta, el nombre del lugar del enlace. */
+export const textoDireccion = (c) => (c?.direccion || '').trim() || nombreLugarDeEnlaceMaps(c?.maps_url);
