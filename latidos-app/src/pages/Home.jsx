@@ -118,6 +118,9 @@ const Home = () => {
     return { day, steps: daySteps };
   });
 
+  // El admin no camina con la app: ocultamos el mapa del recorrido y la pulsera
+  const isAdmin = user?.role === 'admin' || user?.role === 'superadmin';
+
   // Redirect comercio users
   useEffect(() => {
     if (isAuthenticated && user?.role === 'comercio') {
@@ -232,7 +235,7 @@ const Home = () => {
       />
 
       {/* Mapa del latido: el recorrido se ilumina según la pasada */}
-      {isAuthenticated && (
+      {isAuthenticated && !isAdmin && (
         <HomeRouteMap
           currentPosition={currentPosition}
           routePath={routePath}
@@ -251,7 +254,7 @@ const Home = () => {
         objetivo={dailyGoal || 10000}
       />
 
-      <NFCConnection />
+      {!isAdmin && <NFCConnection />}
     </div>
   );
 };

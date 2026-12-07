@@ -917,6 +917,15 @@ export const LatidosProvider = ({ children }) => {
     }
   };
 
+  const uploadComercioIcon = async (file) => {
+    try {
+      return { success: true, url: await supabaseService.uploadComercioIcon(file) };
+    } catch (e) {
+      console.error('Error in uploadComercioIcon:', e);
+      return { success: false, error: e.message || 'No se pudo subir la imagen' };
+    }
+  };
+
   const deleteComercio = async (id) => {
     try {
       await supabaseService.deleteComercio(id);
@@ -1409,7 +1418,7 @@ export const LatidosProvider = ({ children }) => {
       startRouteSession, pauseRouteSession, resumeRouteSession, discardRouteSession,
       addRouteCheckpoint, editRouteCheckpoint, removeRouteCheckpoint, finishRouteSession,
       logout, loginUser, registerUser,
-      fetchAdminStats, fetchAdminUsers, createUser, fetchComercios, createComercio, updateComercio,
+      fetchAdminStats, fetchAdminUsers, createUser, fetchComercios, createComercio, updateComercio, uploadComercioIcon,
       deleteComercio, updateUser, deleteUser, canjearBonoQr, rechazarBono, fetchComercioStats, updateComercioBonos,
       updateComercioHorarios, updateComercioProductos,
       registrarActividad

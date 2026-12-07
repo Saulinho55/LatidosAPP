@@ -109,6 +109,18 @@ const Icons = {
       </svg>
     </div>
   ),
+  usuarios: ({ active }) => (
+    <div style={{ width: '38px', height: '38px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none"
+        stroke={active ? 'var(--color-secondary)' : 'var(--color-nav-text)'}
+        strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/>
+        <circle cx="9" cy="7" r="4"/>
+        <path d="M22 21v-2a4 4 0 0 0-3-3.87"/>
+        <path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+      </svg>
+    </div>
+  ),
   admin: ({ active }) => (
     <div style={{ width: '38px', height: '38px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
       <svg width="22" height="22" viewBox="0 0 24 24" fill="none"
@@ -157,10 +169,13 @@ const BottomNav = () => {
   ];
 
   if (user?.role === 'admin' || user?.role === 'superadmin') {
-    // Remove 'rutas', 'cartera' and 'actividad' for admins
-    items = items.filter(item => item.path !== '/rutas' && item.path !== '/cartera' && item.path !== '/actividad');
-    // Add 'Admin' tab
-    items.push({ path: '/admin', label: user?.role === 'superadmin' ? 'SuperAdmin' : (tr?.navAdmin || 'Admin'), icon: 'admin' });
+    // El admin solo ve las secciones de gestión
+    items = [
+      { path: '/admin',           label: 'Dashboard',            icon: 'informe'   },
+      { path: '/admin/users',     label: 'Usuarios',             icon: 'usuarios'  },
+      { path: '/admin/comercios', label: 'Comercios',            icon: 'comercios' },
+      { path: '/admin/rutas',     label: 'Rutas personalizadas', icon: 'rutas'     },
+    ];
   } else if (user?.role === 'comercio') {
     items = [
       { path: '/comercio',          label: tr?.navHoy || 'Hoy',           icon: 'comercios' },

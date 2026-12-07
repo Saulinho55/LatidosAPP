@@ -8,6 +8,7 @@ import { useStepCounter } from '../hooks/useStepCounter';
 import { getComerciosProductsList } from '../data/defaultProducts';
 import { getLocalDateStr } from '../utils/dateUtils';
 import CanjeQR from '../components/CanjeQR';
+import ComercioIcon from '../components/ComercioIcon';
 
 // Fix Leaflet default icon missing in bundlers
 delete L.Icon.Default.prototype._getIconUrl;
@@ -499,7 +500,7 @@ const ComercioModal = ({ comercio, onClose, latidos, activeCode, onGenerarCodigo
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '0.8rem' }}>
               <div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.2rem' }}>
-                  <span style={{ fontSize: '1.4rem' }}>{comercio.emoji}</span>
+                  <ComercioIcon comercio={comercio} size={30} plain style={{ fontSize: '1.4rem' }} />
                   <h2 style={{
                     fontFamily: 'var(--font-display)',
                     fontSize: '1.5rem',
@@ -1253,7 +1254,8 @@ const Tiendas = () => {
         </div>
       </div>
 
-      {/* Saldo */}
+      {/* Saldo (no se muestra al admin) */}
+      {!(user?.role === 'admin' || user?.role === 'superadmin') && (
       <div style={{
         margin: '0 1rem 0.75rem',
         backgroundColor: 'var(--color-header-bg)',
@@ -1275,6 +1277,7 @@ const Tiendas = () => {
           ❤ {latidos.toLocaleString('es-ES')}
         </span>
       </div>
+      )}
 
       {/* Business list */}
       <div style={{ margin: '0 1rem', display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
@@ -1306,7 +1309,7 @@ const Tiendas = () => {
                 fontWeight: '600',
                 color: 'var(--color-secondary)',
               }}>
-                {c.emoji} {c.nombre}
+                <ComercioIcon comercio={c} size={22} plain /> {c.nombre}
               </span>
               <span style={{
                 fontFamily: 'var(--font-main)',
