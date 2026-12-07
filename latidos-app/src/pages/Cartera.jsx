@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useLatidos } from '../context/LatidosContext';
 import CanjeQR from '../components/CanjeQR';
 import ComercioIcon from '../components/ComercioIcon';
+import { tieneRecompensas } from '../utils/ubicacion';
 
 const ComercioCanjeCard = ({ comercio, latidos, activeCode, onGenerarCodigo, onCancelarCodigo, tr }) => {
   const [error, setError] = useState('');
@@ -445,7 +446,7 @@ const Cartera = () => {
         flexDirection: 'column',
         gap: '0.7rem'
       }}>
-        {comercios.map(c => (
+        {comercios.filter(tieneRecompensas).map(c => (
           <ComercioCanjeCard
             key={c.id}
             comercio={c}
