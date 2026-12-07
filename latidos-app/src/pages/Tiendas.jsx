@@ -9,7 +9,7 @@ import { getComerciosProductsList } from '../data/defaultProducts';
 import { getLocalDateStr } from '../utils/dateUtils';
 import CanjeQR from '../components/CanjeQR';
 import ComercioIcon from '../components/ComercioIcon';
-import { tieneCoordenadas, enlaceMapsDe } from '../utils/ubicacion';
+import { tieneCoordenadas, enlaceMapsDe, tieneRecompensas } from '../utils/ubicacion';
 
 // Fix Leaflet default icon missing in bundlers
 delete L.Icon.Default.prototype._getIconUrl;
@@ -153,7 +153,10 @@ const ComercioModal = ({ comercio, onClose, latidos, activeCode, onGenerarCodigo
   const mins = String(Math.floor(secondsLeft / 60)).padStart(2, '0');
   const secs = String(secondsLeft % 60).padStart(2, '0');
 
+  const conRecompensas = tieneRecompensas(comercio);
+
   const handleGenerar = async () => {
+    if (!conRecompensas) return;
     if (hasOtherActiveCode) {
       setError(tr?.yaTienesCodigoActivo || 'Ya tienes un código activo en curso.');
       return;
@@ -780,7 +783,7 @@ const ComercioModal = ({ comercio, onClose, latidos, activeCode, onGenerarCodigo
             )}
 
             {/* Discount info (only if no custom bonos) */}
-            {(!comercio.bonos || comercio.bonos.length === 0) && (
+            {(!comercio.bonos || comercio.bonos.length === 0) && Number(comercio.descuento) > 0 && (
               <p style={{
                 fontFamily: 'var(--font-main)',
                 fontSize: '0.85rem',
@@ -789,6 +792,16 @@ const ComercioModal = ({ comercio, onClose, latidos, activeCode, onGenerarCodigo
                 marginBottom: '0.8rem'
               }}>
                 {comercio.descuento} € de descuento con {comercio.latidosNecesarios} Latidos
+              </p>
+            )}
+            {!conRecompensas && (
+              <p style={{
+                fontFamily: 'var(--font-main)',
+                fontSize: '0.85rem',
+                color: 'var(--color-text-muted)',
+                marginBottom: '0.8rem'
+              }}>
+                Este comercio todavía no ha publicado recompensas para canjear.
               </p>
             )}
 
@@ -928,6 +941,7 @@ const ComercioModal = ({ comercio, onClose, latidos, activeCode, onGenerarCodigo
                       🗺️ Ver en Google Maps
                     </a>
                   )}
+                  {conRecompensas && (
                   <button
                     onClick={handleGenerar}
                     disabled={hasOtherActiveCode || (!puedeCanjear && user?.role !== 'admin')}
@@ -961,6 +975,7 @@ const ComercioModal = ({ comercio, onClose, latidos, activeCode, onGenerarCodigo
                         ? `${tr?.generarCodigo || 'Generar código'} ${user?.role !== 'admin' ? `· -${latidosRequeridos} ❤` : ''}`
                         : `${tr?.latidosInsuficientes || 'Faltan Latidos'}`}
                   </button>
+                  )}
                 </div>
               ) : (
                 <button
@@ -1342,7 +1357,8 @@ const Tiendas = () => {
               </span>
             </div>
 
-            {/* Discount */}
+            {/* Discount (solo si el comercio tiene un descuento general) */}
+            {Number(c.descuento) > 0 && (!c.bonos || c.bonos.length === 0) && (
             <p style={{
               fontFamily: 'var(--font-main)',
               fontSize: '0.85rem',
@@ -1352,6 +1368,7 @@ const Tiendas = () => {
             }}>
               {c.descuento} € de descuento con {c.latidosNecesarios} Latidos
             </p>
+            )}
 
             {/* Address */}
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.3rem' }}>

@@ -268,6 +268,7 @@ export const supabaseService = {
       bonos: typeof c.bonos === 'string' ? JSON.parse(c.bonos || '[]') : (c.bonos || []),
       horario: typeof c.horario === 'string' ? JSON.parse(c.horario || '{}') : (c.horario || {}),
       vacaciones: typeof c.vacaciones === 'string' ? JSON.parse(c.vacaciones || '{}') : (c.vacaciones || {}),
+      productos: (() => { try { return typeof c.productos === 'string' ? JSON.parse(c.productos || '[]') : (c.productos || []); } catch { return []; } })(),
       latidosNecesarios: c.latidos_necesarios || c.latidosNecesarios || 200,
       aviso: c.aviso || '',
       telefono: c.telefono || '',

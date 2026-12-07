@@ -55,3 +55,7 @@ export const enlaceMapsDe = (c) => {
   if (c?.direccion) return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(c.direccion)}`;
   return null;
 };
+
+/** true si el comercio ofrece algo que canjear: bonos propios o un descuento general mayor que 0. */
+export const tieneRecompensas = (c) =>
+  (Array.isArray(c?.bonos) && c.bonos.length > 0) || Number(c?.descuento) > 0;
