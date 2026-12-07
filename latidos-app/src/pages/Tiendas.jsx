@@ -9,7 +9,7 @@ import { getComerciosProductsList } from '../data/defaultProducts';
 import { getLocalDateStr } from '../utils/dateUtils';
 import CanjeQR from '../components/CanjeQR';
 import ComercioIcon from '../components/ComercioIcon';
-import { tieneCoordenadas, enlaceMapsDe, tieneRecompensas } from '../utils/ubicacion';
+import { tieneCoordenadas, enlaceMapsDe, tieneRecompensas, textoDireccion } from '../utils/ubicacion';
 
 // Fix Leaflet default icon missing in bundlers
 delete L.Icon.Default.prototype._getIconUrl;
@@ -560,7 +560,13 @@ const ComercioModal = ({ comercio, onClose, latidos, activeCode, onGenerarCodigo
               fontFamily: 'var(--font-main)'
             }}>
               <span>📍</span>
-              <span>{comercio.direccion}</span>
+              {enlaceMapsDe(comercio) ? (
+                <a href={enlaceMapsDe(comercio)} target="_blank" rel="noreferrer" style={{ color: 'inherit' }}>
+                  {textoDireccion(comercio) || 'Ver ubicación en Google Maps'}
+                </a>
+              ) : (
+                <span>{textoDireccion(comercio)}</span>
+              )}
             </div>
 
             {/* Contact buttons if present */}
@@ -1378,7 +1384,7 @@ const Tiendas = () => {
                 fontSize: '0.78rem',
                 color: 'var(--color-detail)'
               }}>
-                {c.direccion}
+                {textoDireccion(c) || (enlaceMapsDe(c) ? 'Ubicación en Google Maps' : 'Sin dirección')}
               </span>
             </div>
 

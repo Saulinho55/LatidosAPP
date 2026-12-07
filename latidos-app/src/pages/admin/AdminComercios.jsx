@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useLatidos } from '../../context/LatidosContext';
 import ComercioIcon from '../../components/ComercioIcon';
 import UbicacionPicker from '../../components/UbicacionPicker';
-import { tieneCoordenadas, coordenadasDeEnlaceMaps, esEnlaceCortoMaps, buscarDireccion } from '../../utils/ubicacion';
+import { tieneCoordenadas, coordenadasDeEnlaceMaps, esEnlaceCortoMaps, buscarDireccion, direccionDeCoordenadas, nombreLugarDeEnlaceMaps } from '../../utils/ubicacion';
 
 const EMPTY_FORM = {
   nombre: '', categoria: '', direccion: '', maps_url: '', lat: '', lon: '',
@@ -51,12 +51,22 @@ const AdminComercios = () => {
     setUbicNota(nota);
   };
 
+  // Si la dirección está vacía, la rellenamos a partir del sitio (nombre del enlace o calle del mapa)
+  const autocompletarDireccion = async (p, url = '') => {
+    if (!p) return;
+    let texto = '';
+    try { texto = await direccionDeCoordenadas(p.lat, p.lon); } catch { texto = ''; }
+    if (!texto) texto = nombreLugarDeEnlaceMaps(url);
+    if (texto) setFormData(f => (f.direccion.trim() ? f : { ...f, direccion: texto }));
+  };
+
   const handleMapsUrl = (url) => {
     setFormData(f => ({ ...f, maps_url: url }));
     if (!url.trim()) { setUbicNota(null); return; }
     const p = coordenadasDeEnlaceMaps(url);
     if (p) {
       setCoords(p, '📍 Ubicación sacada del enlace de Google Maps.');
+      autocompletarDireccion(p, url);
     } else if (esEnlaceCortoMaps(url)) {
       setUbicNota('Este enlace corto no trae la ubicación dentro. Se guardará igual; para colocar el pin, toca el mapa, busca la dirección o abre el enlace y copia la URL larga de la barra del navegador.');
     } else {
@@ -115,10 +125,16 @@ const AdminComercios = () => {
     if (!coords && formData.direccion.trim()) {
       try { coords = await buscarDireccion(formData.direccion); } catch { coords = null; }
     }
+    // Sin dirección: la sacamos del sitio para que los vecinos sepan dónde está
+    let direccion = formData.direccion.trim();
+    if (!direccion && coords) {
+      try { direccion = await direccionDeCoordenadas(coords.lat, coords.lon); } catch { direccion = ''; }
+    }
+    if (!direccion) direccion = nombreLugarDeEnlaceMaps(formData.maps_url);
     const dataToSend = {
       nombre: formData.nombre,
       categoria: formData.categoria,
-      direccion: formData.direccion.trim(),
+      direccion,
       maps_url: formData.maps_url.trim() || null,
       lat: coords ? coords.lat : null,
       lon: coords ? coords.lon : null,
@@ -271,7 +287,7 @@ const AdminComercios = () => {
               onChange={e => handleMapsUrl(e.target.value)}
               style={inputStyle}
             />
-            <UbicacionPicker lat={formData.lat} lon={formData.lon} onChange={(p) => setCoords(p, '📍 Pin colocado en el mapa.')} />
+            <UbicacionPicker lat={formData.lat} lon={formData.lon} onChange={(p) => { setCoords(p, '📍 Pin colocado en el mapa.'); autocompletarDireccion(p); }} />
             {ubicNota && (
               <p style={{ fontFamily: 'var(--font-main)', color: 'var(--color-text-muted)', fontSize: '0.78rem', margin: 0 }}>{ubicNota}</p>
             )}
