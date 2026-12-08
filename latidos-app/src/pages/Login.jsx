@@ -7,7 +7,7 @@ import latidosIcon from '../assets/latidos_icon.png';
 const Login = () => {
   const navigate = useNavigate();
   const location = useLocation();
-  const { loginUser, registerUser, isAuthenticated, theme } = useLatidos();
+  const { loginUser, registerUser, resendConfirmation, isAuthenticated, theme } = useLatidos();
   
   const [isRegistering, setIsRegistering] = useState(() => Boolean(location.state?.register));
   const [isLoading, setIsLoading] = useState(false);
@@ -21,6 +21,39 @@ const Login = () => {
   const [termsAccepted, setTermsAccepted] = useState(false);
   const [showTermsModal, setShowTermsModal] = useState(false);
   const [error, setError] = useState('');
+  // Confirmación del correo: a qué correo se envió y si se puede reenviar
+  const [pendingEmail, setPendingEmail] = useState('');
+  const [unconfirmedEmail, setUnconfirmedEmail] = useState('');
+  const [resendInfo, setResendInfo] = useState('');
+  const [resendCooldown, setResendCooldown] = useState(0);
+  const [isResending, setIsResending] = useState(false);
+
+  React.useEffect(() => {
+    if (resendCooldown <= 0) return undefined;
+    const t = setTimeout(() => setResendCooldown(c => c - 1), 1000);
+    return () => clearTimeout(t);
+  }, [resendCooldown]);
+
+  const handleResend = async (targetEmail) => {
+    if (!targetEmail || resendCooldown > 0 || isResending) return;
+    setIsResending(true);
+    setError('');
+    setResendInfo('');
+    try {
+      await resendConfirmation(targetEmail);
+      setResendInfo(`Te hemos enviado un nuevo correo a ${targetEmail}. Revisa también la carpeta de spam.`);
+      setResendCooldown(60);
+    } catch (err) {
+      setError(err.message || 'No se pudo reenviar el correo.');
+    } finally {
+      setIsResending(false);
+    }
+  };
+
+  // Si ya estamos en /login y el aviso de bienvenida pide "Crear cuenta", abrir el registro
+  React.useEffect(() => {
+    if (location.state?.register) setIsRegistering(true);
+  }, [location.key, location.state]);
 
   // If already authenticated, go home
   React.useEffect(() => {
@@ -32,6 +65,8 @@ const Login = () => {
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
+    setResendInfo('');
+    setUnconfirmedEmail('');
     
     if (!captchaVerified) {
       setError('Por favor, completa la verificación de Google reCAPTCHA.');
@@ -75,12 +110,20 @@ const Login = () => {
     try {
       const cleanEmail = email.trim().toLowerCase();
       if (isRegistering) {
-        await registerUser(nombre.trim(), cleanEmail, password);
+        const res = await registerUser(nombre.trim(), cleanEmail, password);
+        if (res?.pendingConfirmation) {
+          setPendingEmail(cleanEmail);
+          setResendCooldown(60);
+          setPassword('');
+          setIsLoading(false);
+          return;
+        }
       } else {
         await loginUser(cleanEmail, password);
       }
       navigate('/');
     } catch (err) {
+      if (err.code === 'email_not_confirmed') setUnconfirmedEmail(email.trim().toLowerCase());
       setError(err.message || 'Ha ocurrido un error al procesar tu solicitud.');
       setIsLoading(false);
     }
@@ -89,6 +132,8 @@ const Login = () => {
   const toggleTab = () => {
     setIsRegistering(!isRegistering);
     setError('');
+    setResendInfo('');
+    setUnconfirmedEmail('');
     setShowPassword(false);
     setCaptchaVerified(false);
   };
@@ -106,6 +151,123 @@ const Login = () => {
     outline: 'none',
     boxSizing: 'border-box'
   };
+
+  const resendLabel = isResending
+    ? 'Enviando...'
+    : (resendCooldown > 0 ? `Reenviar correo (${resendCooldown} s)` : 'Reenviar correo');
+
+  const renderResendButton = (target) => (
+    <button
+      type="button"
+      onClick={() => handleResend(target)}
+      disabled={isResending || resendCooldown > 0}
+      style={{
+        background: 'none',
+        border: '1px solid var(--color-accent)',
+        color: 'var(--color-accent)',
+        padding: '0.7rem 1rem',
+        borderRadius: '2rem',
+        fontSize: '0.9rem',
+        fontWeight: '700',
+        fontFamily: 'var(--font-main)',
+        width: '100%',
+        cursor: (isResending || resendCooldown > 0) ? 'not-allowed' : 'pointer',
+        opacity: (isResending || resendCooldown > 0) ? 0.6 : 1,
+        marginBottom: '0.9rem'
+      }}
+    >
+      {resendLabel}
+    </button>
+  );
+
+  const renderInfoBox = (children) => (
+    <div style={{
+      backgroundColor: 'rgba(16, 185, 129, 0.12)',
+      border: '1px solid rgba(16, 185, 129, 0.3)',
+      borderRadius: '0.8rem',
+      padding: '0.75rem',
+      color: '#10b981',
+      fontSize: '0.85rem',
+      fontFamily: 'var(--font-main)',
+      marginBottom: '1rem',
+      textAlign: 'center'
+    }}>
+      {children}
+    </div>
+  );
+
+  if (pendingEmail) {
+    return (
+      <div style={{
+        padding: '2rem 1.5rem 4rem 1.5rem',
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        minHeight: '100vh',
+      }}>
+        <div style={{ fontSize: '3rem', marginTop: '3rem', marginBottom: '1rem' }} aria-hidden="true">📬</div>
+        <h1 style={{
+          fontFamily: 'var(--font-display)',
+          fontSize: '1.8rem',
+          color: 'var(--color-text)',
+          marginBottom: '0.6rem',
+          textAlign: 'center'
+        }}>
+          Confirma tu correo
+        </h1>
+        <div style={{ width: '100%', maxWidth: '340px', fontFamily: 'var(--font-main)', color: 'var(--color-text-muted)', fontSize: '0.92rem', textAlign: 'center' }}>
+          <p style={{ marginBottom: '0.8rem' }}>
+            Te hemos enviado un enlace a <strong style={{ color: 'var(--color-text)' }}>{pendingEmail}</strong>.
+            Ábrelo para activar tu cuenta y empezar a sumar Latidos.
+          </p>
+          <p style={{ marginBottom: '1.4rem', fontSize: '0.82rem' }}>
+            Si no lo ves en unos minutos, revisa la carpeta de spam o promociones.
+          </p>
+          {resendInfo && renderInfoBox(resendInfo)}
+          {error && (
+            <div style={{ color: '#e74c3c', fontSize: '0.85rem', marginBottom: '1rem' }}>{error}</div>
+          )}
+          {renderResendButton(pendingEmail)}
+          <button
+            type="button"
+            onClick={() => {
+              setPendingEmail('');
+              setIsRegistering(false);
+              setError('');
+              setResendInfo('');
+              setCaptchaVerified(false);
+            }}
+            style={{
+              backgroundColor: 'var(--color-accent)',
+              color: 'white',
+              border: 'none',
+              padding: '0.95rem',
+              borderRadius: '2rem',
+              fontSize: '0.95rem',
+              fontWeight: '700',
+              fontFamily: 'var(--font-main)',
+              width: '100%',
+              cursor: 'pointer',
+              marginBottom: '0.9rem'
+            }}
+          >
+            Ya lo he confirmado, iniciar sesión
+          </button>
+          <span
+            onClick={() => {
+              setPendingEmail('');
+              setError('');
+              setResendInfo('');
+              setCaptchaVerified(false);
+            }}
+            style={{ color: 'var(--color-accent)', textDecoration: 'underline', fontSize: '0.85rem', cursor: 'pointer' }}
+          >
+            ¿Te has equivocado de correo? Vuelve al registro
+          </span>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div style={{
@@ -380,6 +542,9 @@ const Login = () => {
             {error}
           </div>
         )}
+
+        {!isRegistering && unconfirmedEmail && renderResendButton(unconfirmedEmail)}
+        {!isRegistering && resendInfo && renderInfoBox(resendInfo)}
 
         <button
           type="submit"

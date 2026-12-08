@@ -989,10 +989,14 @@ export const LatidosProvider = ({ children }) => {
   const registerUser = async (nombre, email, password) => {
     const profile = await supabaseService.signUp(nombre, email, password);
     if (!profile) {
-      throw new Error('Te hemos enviado un correo para confirmar la cuenta. Confírmalo y luego inicia sesión.');
+      // Falta confirmar el correo: la pantalla de acceso muestra el aviso
+      return { pendingConfirmation: true };
     }
     completeLogin(profile.id);
+    return { pendingConfirmation: false };
   };
+
+  const resendConfirmation = (email) => supabaseService.resendConfirmation(email);
 
   const loginUser = async (email, password) => {
     const profile = await supabaseService.login(email, password);
@@ -1418,7 +1422,7 @@ export const LatidosProvider = ({ children }) => {
       startRouteSession, pauseRouteSession, resumeRouteSession, discardRouteSession,
       addRouteCheckpoint, editRouteCheckpoint, removeRouteCheckpoint, finishRouteSession,
       logout, loginUser, registerUser,
-      fetchAdminStats, fetchAdminUsers, createUser, fetchComercios, createComercio, updateComercio, uploadComercioIcon,
+      fetchAdminStats, fetchAdminUsers, createUser, resendConfirmation, fetchComercios, createComercio, updateComercio, uploadComercioIcon,
       deleteComercio, updateUser, deleteUser, canjearBonoQr, rechazarBono, fetchComercioStats, updateComercioBonos,
       updateComercioHorarios, updateComercioProductos,
       registrarActividad

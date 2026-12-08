@@ -198,6 +198,9 @@ const AdminUsers = () => {
                 onChange={e => setNewUserData({...newUserData, email: e.target.value})}
                 style={inputStyle}
               />
+              <p style={{ fontSize: '0.72rem', color: 'var(--color-text-muted)', margin: '0.3rem 0 0' }}>
+                La cuenta queda confirmada al momento y no se envía ningún correo.
+              </p>
             </div>
             <div>
               <label style={labelStyle}>Contraseña inicial (7 a 22 caracteres)</label>

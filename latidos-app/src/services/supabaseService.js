@@ -1,5 +1,4 @@
-import { createClient } from '@supabase/supabase-js';
-import { supabase, SUPABASE_URL, SUPABASE_ANON_KEY } from '../lib/supabase';
+import { supabase, getAuthRedirectUrl } from '../lib/supabase';
 
 // Coordenada opcional: vacío o no numérico se guarda como null
 const toCoord = (v) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
@@ -14,6 +13,25 @@ const toCoord = (v) => (v === null || v === undefined || v === '' || !Number.isF
 function sinId(payload) {
   const { id: _id, ...rest } = payload;
   return rest;
+}
+
+// Mensajes de Supabase Auth en español
+function traducirErrorAuth(error, porDefecto) {
+  const code = error?.code || '';
+  const msg = (error?.message || '').toLowerCase();
+  if (code === 'over_email_send_rate_limit' || code === 'over_request_rate_limit' || msg.includes('rate limit') || msg.includes('only request this after')) {
+    return 'Hemos enviado demasiados correos seguidos. Espera unos minutos y vuelve a intentarlo.';
+  }
+  if (code === 'email_address_invalid' || (msg.includes('invalid') && msg.includes('email'))) {
+    return 'Ese correo no es válido. Revisa que esté bien escrito.';
+  }
+  if (code === 'user_already_exists' || code === 'email_exists' || msg.includes('already')) {
+    return 'Ya existe una cuenta con ese correo.';
+  }
+  if (code === 'weak_password') {
+    return 'La contraseña es demasiado débil.';
+  }
+  return error?.message || porDefecto;
 }
 
 export const DEFAULT_POPULAR_ROUTES = [
@@ -67,8 +85,10 @@ export const supabaseService = {
     const cleanEmail = email.trim().toLowerCase();
     const { error } = await supabase.auth.signInWithPassword({ email: cleanEmail, password });
     if (error) {
-      if ((error.message || '').toLowerCase().includes('email not confirmed')) {
-        throw new Error('Confirma tu correo antes de iniciar sesión.');
+      if (error.code === 'email_not_confirmed' || (error.message || '').toLowerCase().includes('email not confirmed')) {
+        const e = new Error('Aún no has confirmado tu correo. Abre el enlace que te enviamos o pide uno nuevo.');
+        e.code = 'email_not_confirmed';
+        throw e;
       }
       throw new Error('Credenciales incorrectas');
     }
@@ -80,16 +100,27 @@ export const supabaseService = {
     const { data, error } = await supabase.auth.signUp({
       email: cleanEmail,
       password,
-      options: { data: { name: nombre } }
+      options: { data: { name: nombre }, emailRedirectTo: getAuthRedirectUrl() }
     });
-    if (error) {
-      if ((error.message || '').toLowerCase().includes('already')) {
-        throw new Error('Ya existe una cuenta con ese correo.');
-      }
-      throw new Error(error.message || 'No se pudo crear la cuenta');
+    if (error) throw new Error(traducirErrorAuth(error, 'No se pudo crear la cuenta'));
+    // Con "Confirm email" activo, Supabase no da error si el correo ya existe:
+    // devuelve un usuario sin identidades y no envía nada.
+    if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+      throw new Error('Ya existe una cuenta con ese correo. Inicia sesión o pide un nuevo correo de confirmación.');
     }
     if (!data.session) return null; // Falta confirmar el correo
     return this.getMyProfile();
+  },
+
+  /** Vuelve a enviar el correo de confirmación de la cuenta. */
+  async resendConfirmation(email) {
+    const cleanEmail = email.trim().toLowerCase();
+    const { error } = await supabase.auth.resend({
+      type: 'signup',
+      email: cleanEmail,
+      options: { emailRedirectTo: getAuthRedirectUrl() }
+    });
+    if (error) throw new Error(traducirErrorAuth(error, 'No se pudo reenviar el correo'));
   },
 
   async logout() {
@@ -110,29 +141,28 @@ export const supabaseService = {
   },
 
   /**
-   * Un admin crea una cuenta nueva. Se registra con un cliente aparte (sin
-   * guardar sesión) para no cerrar la sesión del admin, y después el admin
+   * Un admin crea una cuenta nueva desde el panel. La función del servidor
+   * admin_crear_usuario la deja con el correo ya confirmado y NO envía ningún
+   * correo (así las cuentas de prueba no generan rebotes). Después el admin
    * ajusta rol, comercio y saldo; las reglas de la base de datos lo comprueban.
    */
   async adminCreateUser(userData) {
     const cleanEmail = userData.email.trim().toLowerCase();
-    const tmp = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
-      auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false, storageKey: 'latidos-admin-alta' }
+    const { data: perfilId, error } = await supabase.rpc('admin_crear_usuario', {
+      p_email: cleanEmail,
+      p_password: userData.password,
+      p_nombre: userData.name
     });
-    const { error } = await tmp.auth.signUp({
-      email: cleanEmail,
-      password: userData.password,
-      options: { data: { name: userData.name } }
-    });
-    if (error) throw new Error(error.message || 'No se pudo crear la cuenta');
-
-    const { data: perfil, error: selErr } = await supabase
-      .from('users')
-      .select('id')
-      .eq('email', cleanEmail)
-      .maybeSingle();
-    if (selErr) throw selErr;
-    if (!perfil) throw new Error('La cuenta se creó pero no se encontró su perfil.');
+    if (error) {
+      if ((error.message || '').includes('admin_crear_usuario')) {
+        throw new Error('Falta ejecutar en Supabase la migración 20261208_alta_admin_confirmada.sql.');
+      }
+      if ((error.message || '').includes('SIN_PERMISO')) {
+        throw new Error('Solo un administrador puede crear cuentas.');
+      }
+      throw new Error(error.message || 'No se pudo crear la cuenta');
+    }
+    const perfil = { id: perfilId };
 
     const cambios = {
       name: userData.name,
