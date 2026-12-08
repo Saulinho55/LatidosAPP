@@ -164,11 +164,8 @@ const ChatIA = () => {
     abortRef.current = controller;
     try {
       const respuesta = await enviarMensajeIA(
-        // Se le recuerda al modelo qué rutas mostró de verdad, y solo lo último
-        // de la conversación para que no copie respuestas antiguas
-        nuevos.filter(m => !m.error).slice(-8).map(m => (m.rutas?.length
-          ? { role: m.role, content: `${m.content}\n(Ruta mostrada en el mapa: ${m.rutas.map(r => `${r.name}, ${r.distance} km`).join('; ')})` }
-          : { role: m.role, content: m.content })),
+        // Solo lo último de la conversación, para que no copie respuestas antiguas
+        nuevos.filter(m => !m.error).slice(-6).map(m => ({ role: m.role, content: m.content })),
         { ...ctx, onPropuestaRuta: (r) => rutas.push(r) },
         controller.signal
       );
