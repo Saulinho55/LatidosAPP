@@ -1370,10 +1370,10 @@ export const LatidosProvider = ({ children }) => {
     }
   };
 
-  const updateComercioHorarios = async (comercioId, { horario, vacaciones, aviso, telefono, email }) => {
+  const updateComercioHorarios = async (comercioId, { horario, vacaciones, aviso, telefono, email, redes }) => {
     const targetId = Number(comercioId || user?.comercio_id || 2);
     try {
-      await supabaseService.updateComercio(targetId, { horario, vacaciones, aviso, telefono, email });
+      await supabaseService.updateComercio(targetId, { horario, vacaciones, aviso, telefono, email, redes });
       return true;
     } catch (e) {
       console.error('Error updating comercio info in Supabase:', e);

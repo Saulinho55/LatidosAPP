@@ -9,6 +9,7 @@ import { getComerciosProductsList } from '../data/defaultProducts';
 import { getLocalDateStr } from '../utils/dateUtils';
 import CanjeQR from '../components/CanjeQR';
 import ComercioIcon from '../components/ComercioIcon';
+import RedesSociales from '../components/RedesSociales';
 import { tieneCoordenadas, enlaceMapsDe, tieneRecompensas, textoDireccion } from '../utils/ubicacion';
 
 // Fix Leaflet default icon missing in bundlers
@@ -619,6 +620,9 @@ const ComercioModal = ({ comercio, onClose, latidos, activeCode, onGenerarCodigo
                 )}
               </div>
             )}
+
+            {/* Web y redes sociales */}
+            <RedesSociales redes={comercio.redes} style={{ marginBottom: '0.9rem' }} />
 
             {/* ── BOTÓN DESTACADO PARA VER PRODUCTOS / CARTA ── */}
             {productos.length > 0 && (
