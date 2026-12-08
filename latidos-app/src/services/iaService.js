@@ -15,7 +15,9 @@ const LS_MODELO = 'ia_ollama_modelo';
 const URL_POR_DEFECTO = import.meta.env.VITE_OLLAMA_URL || (import.meta.env.DEV ? '/ollama' : 'http://localhost:11434');
 const MODELO_POR_DEFECTO = import.meta.env.VITE_OLLAMA_MODEL || 'qwen2.5:7b';
 
-const MAX_RONDAS_HERRAMIENTAS = 5;
+const MAX_RONDAS_HERRAMIENTAS = 4;
+const TIMEOUT_MS = 90000; // si el modelo tarda más, se corta con un aviso
+const CONTEXTO_TOKENS = 8192; // Ollama usa 4096 por defecto y se queda corto con las herramientas
 const MAX_DISTANCIA_PUNTO_KM = 25; // puntos más lejos del usuario se consideran inventados
 const MAX_RUTA_KM = 30;
 
@@ -43,6 +45,23 @@ export async function listarModelos(url = getConfigIA().url) {
   if (!res.ok) throw new Error(`Ollama respondió ${res.status}`);
   const data = await res.json();
   return (data.models || []).map(m => m.name);
+}
+
+/**
+ * Si el modelo configurado no está instalado, elige uno instalado que admita
+ * herramientas. Devuelve el modelo que se usará (o null si no hay ninguno).
+ */
+export async function asegurarModelo() {
+  const { url, modelo } = getConfigIA();
+  const res = await fetch(`${url}/api/tags`);
+  if (!res.ok) return null;
+  const data = await res.json();
+  const modelos = data.models || [];
+  if (modelos.some(m => m.name === modelo)) return modelo;
+  const conTools = modelos.find(m => (m.capabilities || []).includes('tools'));
+  const elegido = conTools?.name || null;
+  if (elegido) setConfigIA({ modelo: elegido });
+  return elegido;
 }
 
 // ── Utilidades ───────────────────────────────────────────────────────────────
@@ -73,7 +92,7 @@ const resumenRuta = (r, origen) => {
     distancia_km: Number(r.distance) || 0,
     duracion_min: Math.round((Number(r.duration) || 0) / 60),
     latidos: Number(r.latidos_earned) || 0,
-    paradas: puntos.map(p => p.name).filter(Boolean),
+    paradas: puntos.map(p => p.name).filter(Boolean).slice(0, 4),
     ...(inicio && origen ? { distancia_hasta_inicio_km: km(haversineDistance(origen, inicio)) } : {})
   };
 };
@@ -246,8 +265,8 @@ async function ejecutarHerramienta(nombre, args, ctx) {
     case 'listar_rutas': {
       const tipo = args.tipo || 'todas';
       const res = {};
-      if (tipo !== 'recomendadas') res.mias = (ctx.savedRoutes || []).slice(0, 20).map(r => resumenRuta(r, origen));
-      if (tipo !== 'mias') res.recomendadas = (ctx.recommendedRoutes || []).slice(0, 20).map(r => resumenRuta(r, origen));
+      if (tipo !== 'recomendadas') res.mias = (ctx.savedRoutes || []).slice(0, 6).map(r => resumenRuta(r, origen));
+      if (tipo !== 'mias') res.recomendadas = (ctx.recommendedRoutes || []).slice(0, 6).map(r => resumenRuta(r, origen));
       return res;
     }
 
@@ -261,7 +280,7 @@ async function ejecutarHerramienta(nombre, args, ctx) {
             ? c.bonos.map(b => ({
                 titulo: b.titulo,
                 coste_latidos: b.coste !== undefined ? Number(b.coste) : c.latidosNecesarios,
-                descripcion: b.descripcion || ''
+                ...(b.descripcion ? { descripcion: String(b.descripcion).slice(0, 80) } : {})
               }))
             : (Number(c.descuento) > 0 ? [{ titulo: `${c.descuento}% de descuento`, coste_latidos: c.latidosNecesarios, descripcion: '' }] : []);
           const conAsequible = bonos.map(b => ({ ...b, puedo_canjearlo: ctx.latidos >= b.coste_latidos }));
@@ -277,7 +296,7 @@ async function ejecutarHerramienta(nombre, args, ctx) {
         })
         .filter(c => !args.solo_asequibles || c.bonos.length > 0)
         .sort((a, b) => (a.distancia_km ?? 999) - (b.distancia_km ?? 999));
-      return { latidos_del_usuario: ctx.latidos, comercios: lista.slice(0, 25) };
+      return { latidos_del_usuario: ctx.latidos, comercios: lista.slice(0, 10) };
     }
 
     case 'proponer_ruta':
@@ -320,20 +339,24 @@ export async function enviarMensajeIA(historial, ctx, signal) {
 
   for (let ronda = 0; ronda <= MAX_RONDAS_HERRAMIENTAS; ronda++) {
     let res;
+    const limite = AbortSignal.timeout(TIMEOUT_MS);
+    const señal = signal ? AbortSignal.any([signal, limite]) : limite;
     try {
       res = await fetch(`${url}/api/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        signal,
+        signal: señal,
         body: JSON.stringify({
           model: modelo,
           messages: mensajes,
           tools: ronda < MAX_RONDAS_HERRAMIENTAS ? HERRAMIENTAS : undefined,
           stream: false,
-          options: { temperature: 0.4 }
+          keep_alive: '30m',
+          options: { temperature: 0.4, num_ctx: CONTEXTO_TOKENS }
         })
       });
     } catch (e) {
+      if (limite.aborted) throw new Error(`El modelo ha tardado más de ${TIMEOUT_MS / 1000} s en responder. Prueba con una pregunta más concreta o un modelo más ligero.`);
       if (e.name === 'AbortError') throw e;
       throw new Error(`No pude conectar con Ollama en ${url}. ¿Está abierto?`);
     }

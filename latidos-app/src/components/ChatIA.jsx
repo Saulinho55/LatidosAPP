@@ -3,7 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { MapContainer, TileLayer, Polyline, CircleMarker, Tooltip } from 'react-leaflet';
 import 'leaflet/dist/leaflet.css';
 import { useLatidos } from '../context/LatidosContext';
-import { enviarMensajeIA, getConfigIA, setConfigIA, listarModelos } from '../services/iaService';
+import { enviarMensajeIA, getConfigIA, setConfigIA, listarModelos, asegurarModelo } from '../services/iaService';
 
 const SS_CHAT = 'ia_chat_historial';
 
@@ -127,7 +127,15 @@ const ChatIA = () => {
   const [pensando, setPensando] = useState(false);
   const [guardadas, setGuardadas] = useState({});
   const abortRef = useRef(null);
+  const enviandoRef = useRef(false);
   const finRef = useRef(null);
+  const [modeloActual, setModeloActual] = useState(() => getConfigIA().modelo);
+
+  // Al abrir el chat, si el modelo elegido no está instalado se usa uno que sí lo esté
+  useEffect(() => {
+    if (!abierto) return;
+    asegurarModelo().then(m => { if (m) setModeloActual(m); }).catch(() => {});
+  }, [abierto, ajustes]);
 
   useEffect(() => {
     sessionStorage.setItem(SS_CHAT, JSON.stringify(mensajes.slice(-40)));
@@ -144,7 +152,8 @@ const ChatIA = () => {
 
   const enviar = async (contenido) => {
     const limpio = (contenido ?? texto).trim();
-    if (!limpio || pensando) return;
+    if (!limpio || pensando || enviandoRef.current) return;
+    enviandoRef.current = true;
     setTexto('');
     const nuevos = [...mensajes, { role: 'user', content: limpio }];
     setMensajes(nuevos);
@@ -166,6 +175,7 @@ const ChatIA = () => {
       }
     } finally {
       setPensando(false);
+      enviandoRef.current = false;
       abortRef.current = null;
     }
   };
@@ -211,7 +221,7 @@ const ChatIA = () => {
           <div style={{ fontSize: '1.4rem' }}>✨</div>
           <div style={{ flex: 1 }}>
             <div style={{ fontWeight: 700, color: 'var(--color-text)', fontFamily: 'var(--font-display)' }}>Asistente Latidos</div>
-            <div style={{ fontSize: '0.72rem', color: 'var(--color-text-muted)' }}>Beta · {getConfigIA().modelo}</div>
+            <div style={{ fontSize: '0.72rem', color: 'var(--color-text-muted)' }}>Beta · {modeloActual}</div>
           </div>
           <button onClick={() => setAjustes(a => !a)} aria-label="Ajustes" style={iconBtn}>⚙️</button>
           <button onClick={reiniciar} aria-label="Nueva conversación" style={iconBtn}>🗑️</button>
