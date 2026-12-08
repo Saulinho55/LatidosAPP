@@ -24,6 +24,7 @@ import ComercioHorario from './pages/comercio/ComercioHorario';
 import ComercioInforme from './pages/comercio/ComercioInforme';
 import SplashScreen from './components/SplashScreen';
 import WelcomeAuthModal from './components/WelcomeAuthModal';
+import ChatIA from './components/ChatIA';
 
 const PermissionsModal = () => {
   const [show, setShow] = useState(false);
@@ -110,6 +111,7 @@ function App() {
             </Route>
           </Routes>
           <BottomNav />
+          <ChatIA />
         </div>
       </Router>
     </LatidosProvider>

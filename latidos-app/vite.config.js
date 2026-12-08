@@ -3,6 +3,20 @@ import { defineConfig } from 'vite'
 import { VitePWA } from 'vite-plugin-pwa'
 
 export default defineConfig({
+  server: {
+    // Asistente de IA en pruebas: reenvía /ollama al Ollama local del ordenador.
+    // Se quita el Origin para que Ollama acepte también peticiones desde el móvil (IP de la red).
+    proxy: {
+      '/ollama': {
+        target: process.env.OLLAMA_HOST_URL || 'http://localhost:11434',
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/ollama/, ''),
+        configure: (proxy) => {
+          proxy.on('proxyReq', (proxyReq) => proxyReq.removeHeader('origin'));
+        }
+      }
+    }
+  },
   plugins: [
     react(),
     VitePWA({
