@@ -257,7 +257,13 @@ async function crearPropuestaRuta(args, ctx) {
 
   // 1. Punto de inicio: la zona pedida o la ubicación del usuario
   let inicio = ubicacion ? { ...ubicacion, name: ctx.hasRealLocation ? 'Tu ubicación' : 'Inicio' } : null;
-  const zona = String(args.zona || '').trim();
+  let zona = String(args.zona || '').trim();
+  // Los modelos pequeños a veces se inventan la zona: solo se usa si el usuario la ha nombrado
+  if (zona && ctx.ultimoUsuario !== undefined) {
+    const dicho = normalizar(ctx.ultimoUsuario);
+    const palabras = normalizar(zona).split(' ').filter(w => w.length >= 4 && !['gran', 'canaria', 'santa', 'playa', 'calle'].includes(w));
+    if (palabras.length && !palabras.some(w => dicho.includes(w))) zona = '';
+  }
   if (zona) {
     const lugar = await buscarLugar(zona, ubicacion);
     if (!lugar) return { error: `No he encontrado "${zona}" en el mapa. Pide al usuario un nombre más concreto.` };
@@ -292,6 +298,18 @@ async function crearPropuestaRuta(args, ctx) {
   }
   const tipoSitio = String(args.buscar_sitios || '').trim();
   if (tipoSitio && paradas.length < 4) {
+    // Primero, comercios de Latidos cuyo nombre o categoría encaje
+    if (!comercios) { try { comercios = await ctx.fetchComercios?.() || []; } catch { comercios = []; } }
+    const t1 = normalizar(tipoSitio), t2 = normalizar(singular(tipoSitio));
+    for (const c of comercios) {
+      if (paradas.length >= 4 || !c_tieneCoords(c)) continue;
+      const n = normalizar(c.nombre), cat = normalizar(c.categoria);
+      if ((n && (n.includes(t1) || t1.includes(n))) || (cat && (cat.includes(t2) || cat.includes(t1)))) {
+        paradas.push({ lat: Number(c.lat), lon: Number(c.lon), name: String(c.nombre).trim() });
+      }
+    }
+  }
+  if (tipoSitio && paradas.length === 0) {
     // Nominatim no entiende bien los plurales ("centros comerciales"): se prueba también en singular
     let encontrados = [];
     for (const termino of [...new Set([tipoSitio, singular(tipoSitio)])]) {
@@ -494,6 +512,7 @@ export async function enviarMensajeIA(historial, ctx, signal) {
   let rutasCreadas = 0;
   let corregido = false;
   const usadas = new Set();
+  ctx = { ...ctx, ultimoUsuario };
 
   // Los modelos pequeños a veces responden sin consultar e inventan datos. Para
   // las preguntas típicas, la app consulta los datos reales antes de que responda.
