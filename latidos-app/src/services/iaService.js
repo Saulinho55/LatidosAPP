@@ -20,6 +20,7 @@ const TIMEOUT_MS = 90000; // si el modelo tarda más, se corta con un aviso
 const CONTEXTO_TOKENS = 8192; // Ollama usa 4096 por defecto y se queda corto con las herramientas
 // Detecta peticiones de ruta y respuestas que dicen haber creado una
 const PIDE_RUTA = /\b(ruta|rutas|paseo|circuito|caminata|recorrido)\b/i;
+const PIDE_DATOS = /(bono|latido|comercio|tienda|canje|descuento|oferta|regalo|ruta|paseo|caminar|andar)/i;
 const DICE_QUE_CREO = /((he|se ha|has) (creado|generado|preparado|hecho|mostrado|guardado)|aqu[ií] tienes|en el mapa|guarda(r)? la ruta|mide (aproximadamente|unos)|la ruta pasa por)/i;
 const MAX_DISTANCIA_PUNTO_KM = 25; // puntos más lejos del usuario se consideran inventados
 const MAX_RUTA_KM = 30;
@@ -180,6 +181,14 @@ const HERRAMIENTAS = [
 const NOMINATIM = 'https://nominatim.openstreetmap.org/search';
 const OSRM_PIE = 'https://routing.openstreetmap.de/routed-foot/route/v1/foot';
 
+// Singular aproximado en español: "centros comerciales" -> "centro comercial"
+const singular = (texto) => texto.split(/\s+/).map(p => {
+  const w = p.toLowerCase();
+  if (w.length > 4 && /[lrndj]es$/.test(w)) return p.slice(0, -2);
+  if (w.length > 3 && /[aeiouáéíóú]s$/.test(w)) return p.slice(0, -1);
+  return p;
+}).join(' ');
+
 async function buscarLugar(texto, cerca) {
   const [r] = await buscarLugares(texto, cerca, 1);
   return r || null;
@@ -267,7 +276,12 @@ async function crearPropuestaRuta(args, ctx) {
   }
   const tipoSitio = String(args.buscar_sitios || '').trim();
   if (tipoSitio && paradas.length < 4) {
-    const encontrados = await buscarLugares(`${tipoSitio}${zona ? `, ${zona}` : ''}`, inicio, 6);
+    // Nominatim no entiende bien los plurales ("centros comerciales"): se prueba también en singular
+    let encontrados = [];
+    for (const termino of [...new Set([tipoSitio, singular(tipoSitio)])]) {
+      encontrados = await buscarLugares(`${termino}${zona ? `, ${zona}` : ''}`, inicio, 8);
+      if (encontrados.length) break;
+    }
     for (const l of encontrados) {
       if (paradas.length >= 4) break;
       if (haversineDistance(inicio, l) / 1000 > 8) continue;
@@ -333,7 +347,7 @@ async function crearPropuestaRuta(args, ctx) {
 
   return {
     ok: true,
-    hecho: 'La ruta YA se muestra al usuario en un mapa con un botón para guardarla.',
+    hecho: 'La ruta ya aparece en un mapa dentro del chat, con un botón para guardarla. Háblale al usuario de tú.',
     nombre,
     sale_de: inicio.name,
     distancia_km: propuesta.distance,
@@ -441,6 +455,7 @@ export async function enviarMensajeIA(historial, ctx, signal) {
   ];
   const ultimoUsuario = [...historial].reverse().find(m => m.role === 'user')?.content || '';
   const pideRuta = PIDE_RUTA.test(ultimoUsuario);
+  const pideDatos = PIDE_DATOS.test(ultimoUsuario);
   let rutasCreadas = 0;
   let corregido = false;
 
@@ -482,14 +497,14 @@ export async function enviarMensajeIA(historial, ctx, signal) {
       // Los modelos pequeños a veces dicen que han creado la ruta sin hacerlo:
       // se le corrige una vez para que la cree de verdad.
       const diceRuta = PIDE_RUTA.test(texto) && DICE_QUE_CREO.test(texto);
-      if (!corregido && rutasCreadas === 0 && (diceRuta || (pideRuta && ronda === 0)) && ronda < MAX_RONDAS_HERRAMIENTAS) {
+      if (!corregido && rutasCreadas === 0 && (diceRuta || (pideDatos && ronda === 0)) && ronda < MAX_RONDAS_HERRAMIENTAS) {
         corregido = true;
         mensajes.push({ role: 'assistant', content: texto });
         mensajes.push({
           role: 'system',
           content: diceRuta
             ? 'Atención: en este turno NO has creado ninguna ruta, el usuario no ve nada en el mapa. Llama ahora a proponer_ruta con lo que ha pedido el usuario (usa zona si nombra un lugar).'
-            : 'No has consultado ningún dato. Si el usuario quiere una ruta nueva, llama a proponer_ruta; si pide recomendaciones, consulta antes sus rutas con listar_rutas.'
+            : 'No has consultado ningún dato y no hace falta pedir permiso: usa ya las herramientas. Bonos o comercios: listar_comercios_y_bonos. Ruta nueva: proponer_ruta. Recomendar rutas: listar_rutas. Latidos o pasos: ver_mi_perfil.'
         });
         continue;
       }
