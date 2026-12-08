@@ -282,14 +282,28 @@ async function crearPropuestaRuta(args, ctx) {
       encontrados = await buscarLugares(`${termino}${zona ? `, ${zona}` : ''}`, inicio, 8);
       if (encontrados.length) break;
     }
-    for (const l of encontrados) {
-      if (paradas.length >= 4) break;
-      if (haversineDistance(inicio, l) / 1000 > 8) continue;
-      if (paradas.some(p => haversineDistance(p, l) < 150)) continue;
-      paradas.push({ lat: l.lat, lon: l.lon, name: String(l.nombre).slice(0, 60) });
+    // Solo sitios a distancia paseable del inicio (la mitad de la distancia pedida, o 2,5 km),
+    // los más cercanos primero, y como mucho 3 para que la ruta no se dispare
+    const radioKm = Number(args.distancia_km) > 0 ? Math.max(1, Number(args.distancia_km) / 2) : 2.5;
+    const cercanos = encontrados
+      .map(l => ({ ...l, d: haversineDistance(inicio, l) }))
+      .filter(l => l.d / 1000 <= radioKm)
+      .sort((x, y) => x.d - y.d);
+    const elegidos = [];
+    for (const l of cercanos) {
+      if (elegidos.length >= 3) break;
+      if ([...paradas, ...elegidos].some(p => haversineDistance(p, l) < 150)) continue;
+      elegidos.push({ lat: l.lat, lon: l.lon, name: String(l.nombre).slice(0, 60) });
+    }
+    // Orden de visita: siempre al más cercano desde donde estás
+    let actual = inicio;
+    while (elegidos.length) {
+      elegidos.sort((x, y) => haversineDistance(actual, x) - haversineDistance(actual, y));
+      actual = elegidos.shift();
+      paradas.push(actual);
     }
     if (paradas.length === 0) {
-      return { error: `No he encontrado "${tipoSitio}" cerca de ${inicio.name}. La ruta NO se ha creado. Díselo al usuario y propón un circuito normal o una zona más concreta.` };
+      return { error: `No he encontrado "${tipoSitio}" a distancia paseable de ${inicio.name}. La ruta NO se ha creado. Díselo al usuario y propón un circuito normal o una zona más concreta.` };
     }
   }
   if (paradasIn.length > 0 && paradas.length === 0) {
