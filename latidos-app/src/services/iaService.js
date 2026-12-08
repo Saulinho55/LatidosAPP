@@ -13,7 +13,7 @@ const LS_MODELO = 'ia_ollama_modelo';
 // En desarrollo, Vite reenvía /ollama a http://localhost:11434 (ver vite.config.js),
 // así no hay problemas de CORS. Se puede cambiar desde el panel del chat.
 const URL_POR_DEFECTO = import.meta.env.VITE_OLLAMA_URL || (import.meta.env.DEV ? '/ollama' : 'http://localhost:11434');
-const MODELO_POR_DEFECTO = import.meta.env.VITE_OLLAMA_MODEL || 'qwen2.5:7b';
+const MODELO_POR_DEFECTO = import.meta.env.VITE_OLLAMA_MODEL || 'qwen2.5:3b';
 
 const MAX_RONDAS_HERRAMIENTAS = 4;
 const TIMEOUT_MS = 90000; // si el modelo tarda más, se corta con un aviso
