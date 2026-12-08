@@ -97,7 +97,7 @@ const resumenRuta = (r, origen) => {
     nombre: r.name,
     distancia_km: Number(r.distance) || 0,
     duracion_min: Math.round((Number(r.duration) || 0) / 60),
-    latidos: Number(r.latidos_earned) || 0,
+    latidos_que_se_ganan_al_hacerla: Number(r.latidos_earned) || 0,
     paradas: puntos.map(p => p.name).filter(Boolean).slice(0, 4),
     ...(inicio && origen ? { distancia_hasta_inicio_km: km(haversineDistance(origen, inicio)) } : {})
   };
@@ -256,7 +256,7 @@ async function crearPropuestaRuta(args, ctx) {
   const objetivoKm = Math.min(Math.max(Number(args.distancia_km) || 3, 0.5), 15);
 
   // 1. Punto de inicio: la zona pedida o la ubicación del usuario
-  let inicio = ubicacion ? { ...ubicacion, name: ctx.hasRealLocation ? 'Tu ubicación' : 'Inicio' } : null;
+  let inicio = ubicacion ? { ...ubicacion, name: 'Tu ubicación' } : null;
   let zona = String(args.zona || '').trim();
   // Los modelos pequeños a veces se inventan la zona: solo se usa si el usuario la ha nombrado
   if (zona && ctx.ultimoUsuario !== undefined) {
