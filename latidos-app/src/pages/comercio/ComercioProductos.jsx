@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useLatidos } from '../../context/LatidosContext';
 import { getComerciosProductsList } from '../../data/defaultProducts';
+import { tienePrecioTexto, SUGERENCIAS_PRECIO_TEXTO, MAX_PRECIO_TEXTO } from '../../utils/precio';
 
 const CATEGORIAS_PRESET = ['General', 'Desayunos', 'Comida', 'Bebidas', 'Postres', 'Panadería', 'Libros', 'Accesorios', 'Moda', 'Peluquería', 'Tratamientos', 'Cosmética Natural', 'Alimentación Bio', 'Servicios'];
 
@@ -22,7 +23,9 @@ const ComercioProductos = () => {
     tipo: 'Producto',
     categoria: 'General',
     descripcion: '',
+    precioModo: 'numero', // 'numero' = precio en € · 'texto' = «Consultar en tienda»…
     precioOriginal: '',
+    precioTexto: '',
     enOferta: false,
     precioRebajado: '',
     badge: 'Oferta',
@@ -63,7 +66,9 @@ const ComercioProductos = () => {
       tipo: 'Producto',
       categoria: 'General',
       descripcion: '',
+      precioModo: 'numero',
       precioOriginal: '',
+      precioTexto: '',
       enOferta: false,
       precioRebajado: '',
       badge: '-20%',
@@ -83,7 +88,9 @@ const ComercioProductos = () => {
       tipo: prod.tipo || 'Producto',
       categoria: prod.categoria || 'General',
       descripcion: prod.descripcion || '',
-      precioOriginal: prod.precioOriginal !== undefined ? String(prod.precioOriginal) : '',
+      precioModo: tienePrecioTexto(prod) ? 'texto' : 'numero',
+      precioOriginal: prod.precioOriginal !== undefined && prod.precioOriginal !== null ? String(prod.precioOriginal) : '',
+      precioTexto: prod.precioTexto || '',
       enOferta: Boolean(prod.enOferta),
       precioRebajado: prod.precioRebajado !== undefined && prod.precioRebajado !== null ? String(prod.precioRebajado) : '',
       badge: prod.badge || '',
@@ -97,15 +104,22 @@ const ComercioProductos = () => {
 
   const handleSaveProduct = async (e) => {
     e.preventDefault();
-    if (!formData.nombre.trim() || !formData.precioOriginal) return;
+    const esTexto = formData.precioModo === 'texto';
+    const textoPrecio = formData.precioTexto.trim().slice(0, MAX_PRECIO_TEXTO);
+    if (!formData.nombre.trim()) return;
+    if (esTexto ? !textoPrecio : !formData.precioOriginal) return;
 
     const parsedOrig = parseFloat(formData.precioOriginal) || 0;
-    const parsedReb = formData.enOferta && formData.precioRebajado ? parseFloat(formData.precioRebajado) : null;
+    const parsedReb = !esTexto && formData.enOferta && formData.precioRebajado ? parseFloat(formData.precioRebajado) : null;
 
+    const { precioModo: _precioModo, ...datos } = formData; // precioModo solo es del formulario
     const newProd = {
-      ...formData,
+      ...datos,
       nombre: formData.nombre.trim(),
-      precioOriginal: parsedOrig,
+      // Con texto no hay precio numérico ni oferta con precio rebajado
+      precioOriginal: esTexto ? null : parsedOrig,
+      precioTexto: esTexto ? textoPrecio : '',
+      enOferta: esTexto ? false : formData.enOferta,
       precioRebajado: parsedReb,
       latidosDescuento: formData.latidosDescuento ? parseInt(formData.latidosDescuento, 10) : null
     };
@@ -381,6 +395,54 @@ const ComercioProductos = () => {
               borderRadius: '1rem',
               border: '1px solid var(--color-border)'
             }}>
+              {/* ¿Precio en € o texto? */}
+              <div role="radiogroup" aria-label="Cómo se muestra el precio" style={{ display: 'flex', gap: '0.4rem', marginBottom: '0.8rem' }}>
+                {[
+                  { key: 'numero', label: 'Precio en €' },
+                  { key: 'texto', label: 'Texto (ej: Consultar en tienda)' }
+                ].map(op => (
+                  <button
+                    key={op.key}
+                    type="button"
+                    role="radio"
+                    aria-checked={formData.precioModo === op.key}
+                    onClick={() => setFormData({ ...formData, precioModo: op.key })}
+                    style={{
+                      padding: '0.4rem 0.8rem',
+                      borderRadius: '1.2rem',
+                      border: formData.precioModo === op.key ? '1.5px solid var(--color-accent)' : '1px solid var(--color-border)',
+                      backgroundColor: formData.precioModo === op.key ? 'var(--color-accent)' : 'var(--color-card)',
+                      color: formData.precioModo === op.key ? '#fff' : 'var(--color-text)',
+                      fontSize: '0.78rem',
+                      fontWeight: '700',
+                      cursor: 'pointer'
+                    }}
+                  >
+                    {op.label}
+                  </button>
+                ))}
+              </div>
+
+              {formData.precioModo === 'texto' ? (
+                <div>
+                  <label style={fieldLabelStyle}>Texto en lugar del precio *</label>
+                  <input
+                    required
+                    list="precio-texto-list"
+                    maxLength={MAX_PRECIO_TEXTO}
+                    placeholder="Ej: Consultar en tienda"
+                    value={formData.precioTexto}
+                    onChange={e => setFormData({ ...formData, precioTexto: e.target.value })}
+                    style={inputStyle}
+                  />
+                  <datalist id="precio-texto-list">
+                    {SUGERENCIAS_PRECIO_TEXTO.map(t => <option key={t} value={t} />)}
+                  </datalist>
+                  <p style={{ fontSize: '0.72rem', color: 'var(--color-text-muted)', margin: '0.3rem 0 0' }}>
+                    Máximo {MAX_PRECIO_TEXTO} caracteres. Con texto no se puede marcar precio de oferta.
+                  </p>
+                </div>
+              ) : (
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.8rem', marginBottom: '0.8rem' }}>
                 <div>
                   <label style={fieldLabelStyle}>Precio habitual / Original (€) *</label>
@@ -388,6 +450,7 @@ const ComercioProductos = () => {
                     required
                     type="number"
                     step="0.01"
+                    min="0"
                     placeholder="0.00"
                     value={formData.precioOriginal}
                     onChange={e => setFormData({ ...formData, precioOriginal: e.target.value })}
@@ -407,8 +470,9 @@ const ComercioProductos = () => {
                   </label>
                 </div>
               </div>
+              )}
 
-              {formData.enOferta && (
+              {formData.precioModo === 'numero' && formData.enOferta && (
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.8rem', borderTop: '1px dashed var(--color-border)', paddingTop: '0.8rem' }}>
                   <div>
                     <label style={{ ...fieldLabelStyle, color: '#dc2626' }}>Precio de oferta (€) *</label>
@@ -488,7 +552,8 @@ const ComercioProductos = () => {
           </div>
         ) : (
           filteredProducts.map((prod, idx) => {
-            const isPromo = prod.enOferta && prod.precioRebajado;
+            const precioTexto = tienePrecioTexto(prod);
+            const isPromo = !precioTexto && prod.enOferta && prod.precioRebajado;
             const originalPrice = parseFloat(prod.precioOriginal) || 0;
             const salePrice = isPromo ? parseFloat(prod.precioRebajado) : null;
             const realIndex = productos.findIndex(p => p.id === prod.id);
@@ -558,7 +623,11 @@ const ComercioProductos = () => {
 
                   {/* Price */}
                   <div style={{ display: 'flex', alignItems: 'baseline', gap: '0.5rem' }}>
-                    {isPromo ? (
+                    {precioTexto ? (
+                      <span style={{ fontSize: '0.95rem', fontWeight: '700', color: 'var(--color-text)', fontStyle: 'italic' }}>
+                        {prod.precioTexto}
+                      </span>
+                    ) : isPromo ? (
                       <>
                         <span style={{ fontSize: '1.15rem', fontWeight: '800', color: 'var(--color-accent)', fontFamily: 'var(--font-display)' }}>
                           {salePrice.toFixed(2)} €
@@ -713,7 +782,8 @@ const ComercioProductos = () => {
               </div>
 
               {productos.map(p => {
-                const isPromo = p.enOferta && p.precioRebajado;
+                const precioTexto = tienePrecioTexto(p);
+                const isPromo = !precioTexto && p.enOferta && p.precioRebajado;
                 return (
                   <div key={p.id} style={{
                     display: 'flex',
@@ -740,7 +810,9 @@ const ComercioProductos = () => {
                       </div>
                       {p.descripcion && <p style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', margin: '0.1rem 0' }}>{p.descripcion}</p>}
                       <div style={{ display: 'flex', alignItems: 'baseline', gap: '0.4rem', marginTop: '0.2rem' }}>
-                        {isPromo ? (
+                        {precioTexto ? (
+                          <span style={{ fontWeight: '700', color: 'var(--color-text)', fontSize: '0.85rem', fontStyle: 'italic' }}>{p.precioTexto}</span>
+                        ) : isPromo ? (
                           <>
                             <span style={{ fontWeight: '800', color: 'var(--color-accent)', fontSize: '0.95rem' }}>{parseFloat(p.precioRebajado).toFixed(2)} €</span>
                             <span style={{ fontSize: '0.72rem', color: 'var(--color-text-muted)', textDecoration: 'line-through' }}>{parseFloat(p.precioOriginal).toFixed(2)} €</span>
