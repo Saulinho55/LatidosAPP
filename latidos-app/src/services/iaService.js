@@ -21,6 +21,8 @@ const CONTEXTO_TOKENS = 8192; // Ollama usa 4096 por defecto y se queda corto co
 // Detecta peticiones de ruta y respuestas que dicen haber creado una
 const PIDE_RUTA = /\b(ruta|rutas|paseo|circuito|caminata|recorrido)\b/i;
 const PIDE_DATOS = /(bono|latido|comercio|tienda|canje|descuento|oferta|regalo|ruta|paseo|caminar|andar)/i;
+const PIDE_BONOS = /(bono|canje|canjear|descuento|oferta|regalo|comercio|tienda|gastar)/i;
+const PIDE_RECOMENDACION = /(recomi[eé]nd|sugi[eé]r|qu[eé] ruta|alguna ruta|mis rutas)/i;
 const DICE_QUE_CREO = /((he|se ha|has) (creado|generado|preparado|hecho|mostrado|guardado)|aqu[ií] tienes|en el mapa|guarda(r)? la ruta|mide (aproximadamente|unos)|la ruta pasa por)/i;
 const MAX_DISTANCIA_PUNTO_KM = 25; // puntos más lejos del usuario se consideran inventados
 const MAX_RUTA_KM = 30;
@@ -145,7 +147,7 @@ const HERRAMIENTAS = [
     type: 'function',
     function: {
       name: 'proponer_ruta',
-      description: 'Crea una ruta a pie por calles reales y se la muestra al usuario en un mapa. Llámala SIEMPRE que el usuario pida una ruta, aunque ya hayas creado otras antes. Ejemplos: "ruta de 3 km" -> {nombre, distancia_km: 3}. "ruta por Santa Lucía" -> {nombre, zona: "Santa Lucía de Tirajana", distancia_km: 3}. "ruta de centros comerciales en Las Palmas" -> {nombre, zona: "Las Palmas de Gran Canaria", buscar_sitios: "centro comercial"}. "ruta que pase por Bar Pepe" -> {nombre, paradas: [{nombre: "Bar Pepe", lat, lon}]} con lat/lon de listar_comercios_y_bonos.',
+      description: 'Crea una ruta a pie por calles reales y se la muestra al usuario en un mapa. Llámala SIEMPRE que el usuario pida una ruta, aunque ya hayas creado otras antes. Ejemplos: "ruta de 3 km" -> {nombre, distancia_km: 3}. "ruta por Santa Lucía" -> {nombre, zona: "Santa Lucía de Tirajana", distancia_km: 3}. "ruta de centros comerciales en Las Palmas" -> {nombre, zona: "Las Palmas de Gran Canaria", buscar_sitios: "centro comercial"}. "ruta que pase por <un comercio de Latidos>" -> {nombre, paradas: [{nombre, lat, lon}]} con lat/lon de listar_comercios_y_bonos.',
       parameters: {
         type: 'object',
         properties: {
@@ -421,7 +423,12 @@ async function ejecutarHerramienta(nombre, args, ctx) {
         })
         .filter(c => !args.solo_asequibles || c.bonos.length > 0)
         .sort((a, b) => (a.distancia_km ?? 999) - (b.distancia_km ?? 999));
-      return { latidos_del_usuario: ctx.latidos, comercios: lista.slice(0, 10) };
+      ctx.onBonos?.(lista);
+      return {
+        importante: 'Estos son TODOS los comercios y bonos que existen. Usa solo estos nombres y cifras; no inventes otros.',
+        latidos_del_usuario: ctx.latidos,
+        comercios: lista.slice(0, 10)
+      };
     }
 
     case 'proponer_ruta':
@@ -459,7 +466,7 @@ function promptSistema(ctx) {
  * @param {Array} historial mensajes {role, content} visibles (user/assistant)
  * @param {object} ctx datos del contexto de Latidos + onPropuestaRuta(propuesta)
  * @param {AbortSignal} [signal]
- * @returns {Promise<string>} texto final del asistente
+ * @returns {Promise<{texto: string, herramientas: string[]}>} respuesta y datos consultados
  */
 export async function enviarMensajeIA(historial, ctx, signal) {
   const { url, modelo } = getConfigIA();
@@ -472,6 +479,22 @@ export async function enviarMensajeIA(historial, ctx, signal) {
   const pideDatos = PIDE_DATOS.test(ultimoUsuario);
   let rutasCreadas = 0;
   let corregido = false;
+  const usadas = new Set();
+
+  // Los modelos pequeños a veces responden sin consultar e inventan datos. Para
+  // las preguntas típicas, la app consulta los datos reales antes de que responda.
+  const previas = [];
+  if (PIDE_BONOS.test(ultimoUsuario)) previas.push(['listar_comercios_y_bonos', {}]);
+  if (PIDE_RECOMENDACION.test(ultimoUsuario) && pideRuta) previas.push(['listar_rutas', {}]);
+  if (previas.length) {
+    mensajes.push({ role: 'assistant', content: '', tool_calls: previas.map(([name, args]) => ({ function: { name, arguments: args } })) });
+    for (const [name, args] of previas) {
+      let resultado;
+      try { resultado = await ejecutarHerramienta(name, args, ctx); } catch (e) { resultado = { error: e.message || String(e) }; }
+      usadas.add(name);
+      mensajes.push({ role: 'tool', tool_name: name, content: JSON.stringify(resultado) });
+    }
+  }
 
   for (let ronda = 0; ronda <= MAX_RONDAS_HERRAMIENTAS; ronda++) {
     let res;
@@ -511,7 +534,7 @@ export async function enviarMensajeIA(historial, ctx, signal) {
       // Los modelos pequeños a veces dicen que han creado la ruta sin hacerlo:
       // se le corrige una vez para que la cree de verdad.
       const diceRuta = PIDE_RUTA.test(texto) && DICE_QUE_CREO.test(texto);
-      if (!corregido && rutasCreadas === 0 && (diceRuta || (pideDatos && ronda === 0)) && ronda < MAX_RONDAS_HERRAMIENTAS) {
+      if (!corregido && rutasCreadas === 0 && (diceRuta || (pideDatos && usadas.size === 0)) && ronda < MAX_RONDAS_HERRAMIENTAS) {
         corregido = true;
         mensajes.push({ role: 'assistant', content: texto });
         mensajes.push({
@@ -524,9 +547,9 @@ export async function enviarMensajeIA(historial, ctx, signal) {
       }
       const limpio = texto.replace(/^\s*\(?Ruta mostrada en el mapa:.*$/gim, '').trim();
       if (rutasCreadas === 0 && diceRuta) {
-        return `${limpio}\n\n⚠️ Ojo: no se ha creado ninguna ruta en el mapa, lo anterior no es fiable. Prueba a pedirla de otra forma, por ejemplo «ruta de 3 km por Vecindario».`;
+        return { herramientas: [...usadas], texto: `${limpio}\n\n⚠️ Ojo: no se ha creado ninguna ruta en el mapa, lo anterior no es fiable. Prueba a pedirla de otra forma, por ejemplo «ruta de 3 km por Vecindario».` };
       }
-      return limpio || 'No tengo respuesta para eso, ¿puedes reformularlo?';
+      return { herramientas: [...usadas], texto: limpio || 'No tengo respuesta para eso, ¿puedes reformularlo?' };
     }
 
     mensajes.push({ role: 'assistant', content: msg.content || '', tool_calls: llamadas });
@@ -538,11 +561,12 @@ export async function enviarMensajeIA(historial, ctx, signal) {
       try {
         resultado = await ejecutarHerramienta(nombre, args || {}, ctx);
         if (nombre === 'proponer_ruta' && resultado?.ok) rutasCreadas++;
+        usadas.add(nombre);
       } catch (e) {
         resultado = { error: e.message || String(e) };
       }
       mensajes.push({ role: 'tool', tool_name: nombre, content: JSON.stringify(resultado) });
     }
   }
-  return 'He necesitado demasiados pasos para responder. ¿Puedes concretar un poco más?';
+  return { herramientas: [...usadas], texto: 'He necesitado demasiados pasos para responder. ¿Puedes concretar un poco más?' };
 }

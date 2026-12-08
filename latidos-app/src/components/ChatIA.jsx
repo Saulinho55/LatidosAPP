@@ -63,6 +63,42 @@ const TarjetaRuta = ({ ruta, guardada, onGuardar, onVer }) => (
   </div>
 );
 
+const NOMBRES_HERRAMIENTAS = {
+  ver_mi_perfil: 'tu perfil',
+  listar_rutas: 'rutas',
+  listar_comercios_y_bonos: 'comercios y bonos',
+  proponer_ruta: 'mapa de rutas'
+};
+
+// Bonos reales (de la base de datos), por si el modelo se equivoca al resumirlos
+const TarjetaBonos = ({ comercios, latidos, onVer }) => {
+  const bonos = comercios
+    .flatMap(c => (c.bonos || []).map(b => ({ ...b, comercio: c.nombre })))
+    .sort((a, b) => (b.puedo_canjearlo - a.puedo_canjearlo) || (a.coste_latidos - b.coste_latidos))
+    .slice(0, 6);
+  if (bonos.length === 0) return null;
+  return (
+    <div style={{ marginTop: '0.6rem', backgroundColor: 'var(--color-card-alt)', borderRadius: '0.9rem', padding: '0.5rem 0.7rem' }}>
+      <div style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', marginBottom: '0.3rem' }}>Bonos disponibles en Latidos</div>
+      {bonos.map((b, i) => (
+        <div key={i} style={{ display: 'flex', justifyContent: 'space-between', gap: '0.5rem', padding: '0.3rem 0', borderTop: i ? '1px solid var(--color-border)' : 'none', fontSize: '0.82rem' }}>
+          <div>
+            <div style={{ fontWeight: 600 }}>{b.titulo}</div>
+            <div style={{ color: 'var(--color-text-muted)', fontSize: '0.75rem' }}>{b.comercio}</div>
+          </div>
+          <div style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+            <div style={{ fontWeight: 700 }}>{b.coste_latidos} L</div>
+            <div style={{ fontSize: '0.72rem', color: b.puedo_canjearlo ? '#16a34a' : 'var(--color-text-muted)' }}>
+              {b.puedo_canjearlo ? 'Puedes canjearlo' : `Te faltan ${b.coste_latidos - latidos}`}
+            </div>
+          </div>
+        </div>
+      ))}
+      <button onClick={onVer} style={{ ...btnPrimario, marginTop: '0.4rem', padding: '0.4rem 0.9rem', fontSize: '0.8rem' }}>Ver comercios</button>
+    </div>
+  );
+};
+
 const btnPrimario = {
   backgroundColor: 'var(--color-accent)', color: 'white', border: 'none', borderRadius: '2rem',
   padding: '0.5rem 1rem', fontSize: '0.85rem', fontWeight: 700, cursor: 'pointer'
@@ -160,16 +196,17 @@ const ChatIA = () => {
     setPensando(true);
 
     const rutas = [];
+    let bonos = null;
     const controller = new AbortController();
     abortRef.current = controller;
     try {
       const respuesta = await enviarMensajeIA(
         // Solo lo último de la conversación, para que no copie respuestas antiguas
         nuevos.filter(m => !m.error).slice(-6).map(m => ({ role: m.role, content: m.content })),
-        { ...ctx, onPropuestaRuta: (r) => rutas.push(r) },
+        { ...ctx, onPropuestaRuta: (r) => rutas.push(r), onBonos: (lista) => { bonos = lista; } },
         controller.signal
       );
-      setMensajes(prev => [...prev, { role: 'assistant', content: respuesta, rutas }]);
+      setMensajes(prev => [...prev, { role: 'assistant', content: respuesta.texto, rutas, bonos, herramientas: respuesta.herramientas }]);
     } catch (e) {
       if (e.name !== 'AbortError') {
         setMensajes(prev => [...prev, { role: 'assistant', content: e.message || 'Algo ha fallado.', error: true, rutas }]);
@@ -259,6 +296,17 @@ const ChatIA = () => {
                 borderBottomLeftRadius: m.role === 'user' ? '1rem' : '0.3rem'
               }}>
                 {m.content}
+                {m.bonos && m.bonos.length > 0 && (
+                  <TarjetaBonos comercios={m.bonos} latidos={ctx.latidos}
+                    onVer={() => { setAbierto(false); navigate('/comercios'); }} />
+                )}
+                {m.role === 'assistant' && !m.error && (
+                  <div style={{ marginTop: '0.4rem', fontSize: '0.7rem', color: 'var(--color-text-muted)' }}>
+                    {m.herramientas?.length
+                      ? `Datos consultados: ${m.herramientas.map(h => NOMBRES_HERRAMIENTAS[h] || h).join(', ')}`
+                      : 'Sin consultar datos de la app'}
+                  </div>
+                )}
                 {(m.rutas || []).map(r => (
                   <TarjetaRuta key={r.id} ruta={r} guardada={!!guardadas[r.id]}
                     onGuardar={() => guardarRuta(r)}
