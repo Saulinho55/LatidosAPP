@@ -50,7 +50,7 @@ const TarjetaRuta = ({ ruta, guardada, onGuardar, onVer }) => (
     <MapaRuta ruta={ruta} />
     <div style={{ marginTop: '0.5rem', fontWeight: 700, color: 'var(--color-text)' }}>{ruta.name}</div>
     <div style={{ fontSize: '0.8rem', color: 'var(--color-text-muted)' }}>
-      {ruta.distance} km · ~{Math.round(ruta.duration / 60)} min · {(ruta.points || []).length} paradas
+      {ruta.distance} km · ~{Math.round(ruta.duration / 60)} min · {Math.max((ruta.points || []).length - 1, 0) === 0 ? 'circuito' : `${(ruta.points || []).length - 1} paradas`}
       {ruta.aproximada && ' · trazado aproximado'}
     </div>
     <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.5rem' }}>
@@ -164,7 +164,11 @@ const ChatIA = () => {
     abortRef.current = controller;
     try {
       const respuesta = await enviarMensajeIA(
-        nuevos.filter(m => !m.error).slice(-20),
+        // Se le recuerda al modelo qué rutas mostró de verdad, y solo lo último
+        // de la conversación para que no copie respuestas antiguas
+        nuevos.filter(m => !m.error).slice(-8).map(m => (m.rutas?.length
+          ? { role: m.role, content: `${m.content}\n(Ruta mostrada en el mapa: ${m.rutas.map(r => `${r.name}, ${r.distance} km`).join('; ')})` }
+          : { role: m.role, content: m.content })),
         { ...ctx, onPropuestaRuta: (r) => rutas.push(r) },
         controller.signal
       );

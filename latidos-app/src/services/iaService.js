@@ -18,6 +18,9 @@ const MODELO_POR_DEFECTO = import.meta.env.VITE_OLLAMA_MODEL || 'qwen2.5:7b';
 const MAX_RONDAS_HERRAMIENTAS = 4;
 const TIMEOUT_MS = 90000; // si el modelo tarda más, se corta con un aviso
 const CONTEXTO_TOKENS = 8192; // Ollama usa 4096 por defecto y se queda corto con las herramientas
+// Detecta peticiones de ruta y respuestas que dicen haber creado una
+const PIDE_RUTA = /\b(ruta|rutas|paseo|circuito|caminata|recorrido)\b/i;
+const DICE_QUE_CREO = /(he creado|se ha creado|he generado|he preparado|te he hecho|aqu[ií] tienes).{0,40}(ruta|paseo|circuito|recorrido)/i;
 const MAX_DISTANCIA_PUNTO_KM = 25; // puntos más lejos del usuario se consideran inventados
 const MAX_RUTA_KM = 30;
 
@@ -141,14 +144,16 @@ const HERRAMIENTAS = [
     type: 'function',
     function: {
       name: 'proponer_ruta',
-      description: 'Crea una propuesta de ruta a pie que el usuario verá en un mapa y podrá guardar. Usa "paradas" con coordenadas REALES sacadas de listar_comercios_y_bonos o listar_rutas (nunca inventes coordenadas). Si el usuario solo pide una distancia, no pases paradas y usa distancia_km para hacer un circuito desde su ubicación.',
+      description: 'Crea una ruta a pie por calles reales y se la muestra al usuario en un mapa. Llámala SIEMPRE que el usuario pida una ruta, aunque ya hayas creado otras antes. Ejemplos: "ruta de 3 km" -> {nombre, distancia_km: 3}. "ruta por Santa Lucía" -> {nombre, zona: "Santa Lucía de Tirajana", distancia_km: 3}. "ruta que pase por Bar Pepe" -> {nombre, paradas: [{nombre: "Bar Pepe", lat, lon}]} con lat/lon de listar_comercios_y_bonos.',
       parameters: {
         type: 'object',
         properties: {
           nombre: { type: 'string', description: 'Nombre corto y atractivo para la ruta.' },
+          zona: { type: 'string', description: 'Pueblo, barrio o lugar donde hacer la ruta, si el usuario lo dice. Si no, la ruta sale de su ubicación.' },
+          distancia_km: { type: 'number', description: 'Distancia aproximada del circuito, en km. Por defecto 3.' },
           paradas: {
             type: 'array',
-            description: 'Paradas en orden, con coordenadas obtenidas de otras herramientas.',
+            description: 'Opcional. Sitios por los que pasar, en orden. Pon lat/lon si los tienes de otra herramienta; si no, solo el nombre del sitio y la app lo busca.',
             items: {
               type: 'object',
               properties: {
@@ -156,11 +161,9 @@ const HERRAMIENTAS = [
                 lat: { type: 'number' },
                 lon: { type: 'number' }
               },
-              required: ['nombre', 'lat', 'lon']
+              required: ['nombre']
             }
-          },
-          distancia_km: { type: 'number', description: 'Distancia aproximada deseada para un circuito sin paradas.' },
-          volver_al_inicio: { type: 'boolean', description: 'Si la ruta debe terminar donde empezó. Por defecto true.' }
+          }
         },
         required: ['nombre']
       }
@@ -168,59 +171,123 @@ const HERRAMIENTAS = [
   }
 ];
 
-function crearPropuestaRuta(args, ctx) {
-  const origen = ctx.currentPosition ? { lat: ctx.currentPosition.lat, lon: ctx.currentPosition.lon } : null;
+// ── Servicios de mapas (OpenStreetMap) ──────────────────────────────────────
+// Nominatim para buscar lugares por nombre y OSRM (perfil a pie) para trazar
+// por calles. Son servicios públicos y gratuitos: válidos para pruebas, con
+// poco tráfico. Para producción habría que usar uno propio o de pago.
+
+const NOMINATIM = 'https://nominatim.openstreetmap.org/search';
+const OSRM_PIE = 'https://routing.openstreetmap.de/routed-foot/route/v1/foot';
+
+async function buscarLugar(texto, cerca) {
+  const params = new URLSearchParams({ q: texto, format: 'jsonv2', limit: '1', countrycodes: 'es', 'accept-language': 'es' });
+  if (cerca) {
+    // Prioriza resultados cerca del usuario (sin excluir los de fuera)
+    params.set('viewbox', `${cerca.lon - 0.6},${cerca.lat + 0.6},${cerca.lon + 0.6},${cerca.lat - 0.6}`);
+  }
+  const res = await fetch(`${NOMINATIM}?${params}`);
+  if (!res.ok) return null;
+  const [r] = await res.json();
+  return r ? { lat: Number(r.lat), lon: Number(r.lon), nombre: r.name || texto, descripcion: r.display_name } : null;
+}
+
+/** Traza a pie pasando por los puntos. Devuelve {path, metros} o null si falla. */
+async function trazarAPie(puntos) {
+  const coords = puntos.map(p => `${p.lon.toFixed(6)},${p.lat.toFixed(6)}`).join(';');
+  try {
+    const res = await fetch(`${OSRM_PIE}/${coords}?overview=full&geometries=geojson`);
+    if (!res.ok) return null;
+    const data = await res.json();
+    const ruta = data.routes?.[0];
+    if (data.code !== 'Ok' || !ruta) return null;
+    // Se reduce el número de puntos para no guardar trazados enormes
+    const todos = ruta.geometry.coordinates.map(([lon, lat]) => ({ lat, lon }));
+    const paso = Math.max(1, Math.ceil(todos.length / 300));
+    const path = todos.filter((_, i) => i % paso === 0 || i === todos.length - 1);
+    return { path, metros: ruta.distance };
+  } catch {
+    return null;
+  }
+}
+
+/** Puntos de un circuito alrededor de "inicio" con un perímetro aproximado. */
+function puntosCircuito(inicio, km, lados = 4, giro = Math.random() * Math.PI * 2) {
+  const radioM = (km * 1000) / (2 * lados * Math.sin(Math.PI / lados));
+  const mLat = 111320;
+  const mLon = 111320 * Math.cos((inicio.lat * Math.PI) / 180);
+  // El centro queda a un radio de distancia del inicio, en dirección "giro"
+  const centro = { lat: inicio.lat + (radioM * Math.sin(giro)) / mLat, lon: inicio.lon + (radioM * Math.cos(giro)) / mLon };
+  const pts = [];
+  for (let i = 1; i < lados; i++) {
+    const ang = giro + Math.PI + (2 * Math.PI * i) / lados;
+    pts.push({ lat: centro.lat + (radioM * Math.sin(ang)) / mLat, lon: centro.lon + (radioM * Math.cos(ang)) / mLon });
+  }
+  return [inicio, ...pts, inicio];
+}
+
+async function crearPropuestaRuta(args, ctx) {
+  const ubicacion = ctx.currentPosition ? { lat: ctx.currentPosition.lat, lon: ctx.currentPosition.lon } : null;
   const nombre = String(args.nombre || 'Ruta sugerida').slice(0, 80);
-  const volver = args.volver_al_inicio !== false;
   const paradasIn = parseLista(args.paradas);
+  const objetivoKm = Math.min(Math.max(Number(args.distancia_km) || 3, 0.5), 15);
 
-  let points = [];
-  let path = [];
+  // 1. Punto de inicio: la zona pedida o la ubicación del usuario
+  let inicio = ubicacion ? { ...ubicacion, name: ctx.hasRealLocation ? 'Tu ubicación' : 'Inicio' } : null;
+  const zona = String(args.zona || '').trim();
+  if (zona) {
+    const lugar = await buscarLugar(zona, ubicacion);
+    if (!lugar) return { error: `No he encontrado "${zona}" en el mapa. Pide al usuario un nombre más concreto.` };
+    inicio = { lat: lugar.lat, lon: lugar.lon, name: lugar.nombre };
+  }
+  if (!inicio) return { error: 'No conozco la ubicación del usuario. Pregúntale desde qué lugar quiere salir.' };
 
-  if (paradasIn.length > 0) {
-    const validas = [];
-    const descartadas = [];
-    for (const p of paradasIn) {
-      const lat = Number(p.lat), lon = Number(p.lon);
-      if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) {
-        descartadas.push(p.nombre || '?');
-        continue;
-      }
-      if (origen && haversineDistance(origen, { lat, lon }) / 1000 > MAX_DISTANCIA_PUNTO_KM) {
-        descartadas.push(p.nombre || '?');
-        continue;
-      }
-      validas.push({ lat, lon, name: String(p.nombre || 'Parada').slice(0, 60) });
+  // 2. Paradas: con coordenadas, o buscándolas por nombre cerca del inicio
+  const paradas = [];
+  const noEncontradas = [];
+  for (const p of paradasIn.slice(0, 6)) {
+    let lat = Number(p.lat), lon = Number(p.lon);
+    const nombreParada = String(p.nombre || 'Parada').slice(0, 60);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon) || (lat === 0 && lon === 0)) {
+      const lugar = await buscarLugar(zona ? `${nombreParada}, ${zona}` : nombreParada, inicio);
+      if (!lugar) { noEncontradas.push(nombreParada); continue; }
+      lat = lugar.lat; lon = lugar.lon;
     }
-    if (validas.length === 0) {
-      return { error: 'Ninguna parada tenía coordenadas válidas y cercanas. Usa coordenadas de listar_comercios_y_bonos o listar_rutas.' };
-    }
-    const inicio = ctx.hasRealLocation && origen ? [{ ...origen, name: 'Tu ubicación' }] : [];
-    points = [...inicio, ...validas];
-    path = points.map(({ lat, lon }) => ({ lat, lon }));
-    if (volver && path.length > 1) path.push({ ...path[0] });
-    if (descartadas.length) args._descartadas = descartadas;
-  } else {
-    const objetivo = Math.min(Math.max(Number(args.distancia_km) || 2, 0.5), 15);
-    if (!origen) return { error: 'No conozco la ubicación del usuario para hacer un circuito.' };
-    // Circuito aproximado: un polígono alrededor del usuario cuyo perímetro es la distancia pedida
-    const lados = 8;
-    const radioM = (objetivo * 1000) / (2 * lados * Math.sin(Math.PI / lados));
-    const centro = {
-      lat: origen.lat + (radioM / 111320),
-      lon: origen.lon
-    };
-    const mLon = 111320 * Math.cos((centro.lat * Math.PI) / 180);
-    for (let i = 0; i <= lados; i++) {
-      const ang = -Math.PI / 2 + (2 * Math.PI * i) / lados;
-      path.push({ lat: centro.lat + (radioM * Math.sin(ang)) / 111320, lon: centro.lon + (radioM * Math.cos(ang)) / mLon });
-    }
-    path[0] = { ...origen };
-    path[path.length - 1] = { ...origen };
-    points = [{ ...origen, name: 'Inicio' }];
+    if (haversineDistance(inicio, { lat, lon }) / 1000 > MAX_DISTANCIA_PUNTO_KM) { noEncontradas.push(nombreParada); continue; }
+    paradas.push({ lat, lon, name: nombreParada });
+  }
+  if (paradasIn.length > 0 && paradas.length === 0) {
+    return { error: `No he encontrado ninguna de las paradas (${noEncontradas.join(', ')}) cerca del inicio.` };
   }
 
-  const metros = longitudRutaM(path);
+  // 3. Trazado por calles
+  let path = null;
+  let metros = 0;
+  let aproximada = false;
+  const points = [inicio, ...paradas];
+
+  if (paradas.length > 0) {
+    const r = await trazarAPie([...points, inicio]);
+    if (r) { path = r.path; metros = r.metros; }
+  } else {
+    // Circuito: se prueba una vez y se corrige el tamaño según la distancia real
+    let km = objetivoKm * 0.75; // las calles alargan el recorrido respecto al polígono
+    const giro = Math.random() * Math.PI * 2;
+    for (let intento = 0; intento < 2; intento++) {
+      const r = await trazarAPie(puntosCircuito(inicio, km, 4, giro));
+      if (!r) break;
+      path = r.path; metros = r.metros;
+      const ratio = metros / 1000 / objetivoKm;
+      if (ratio > 0.8 && ratio < 1.25) break;
+      km = km / ratio;
+    }
+  }
+  if (!path) {
+    // Sin servicio de rutas: líneas rectas entre puntos
+    const pts = paradas.length > 0 ? [...points, inicio] : puntosCircuito(inicio, objetivoKm, 8);
+    path = pts.map(({ lat, lon }) => ({ lat, lon }));
+    metros = longitudRutaM(path);
+    aproximada = true;
+  }
   if (metros / 1000 > MAX_RUTA_KM) {
     return { error: `La ruta saldría de ${km(metros)} km, demasiado larga. Propón menos paradas o más cercanas.` };
   }
@@ -231,20 +298,23 @@ function crearPropuestaRuta(args, ctx) {
     distance: km(metros),
     duration: duracionEstimadaS(metros),
     latidos_earned: 0,
-    points,
+    points: points.map(({ lat, lon, name }) => ({ lat, lon, name })),
     path,
-    aproximada: paradasIn.length === 0
+    aproximada
   };
   ctx.onPropuestaRuta?.(propuesta);
 
   return {
     ok: true,
-    mensaje: 'Ruta mostrada al usuario en un mapa con botón para guardarla.',
+    hecho: 'La ruta YA se muestra al usuario en un mapa con un botón para guardarla.',
     nombre,
+    sale_de: inicio.name,
     distancia_km: propuesta.distance,
     duracion_min: Math.round(propuesta.duration / 60),
-    paradas: points.map(p => p.name),
-    ...(args._descartadas ? { paradas_descartadas_por_coordenadas_no_validas: args._descartadas } : {})
+    numero_de_paradas: paradas.length,
+    paradas: paradas.map(p => p.name),
+    ...(noEncontradas.length ? { paradas_no_encontradas: noEncontradas } : {}),
+    ...(aproximada ? { aviso: 'No se pudo trazar por calles; es un trazado aproximado en línea recta.' } : {})
   };
 }
 
@@ -300,7 +370,7 @@ async function ejecutarHerramienta(nombre, args, ctx) {
     }
 
     case 'proponer_ruta':
-      return crearPropuestaRuta(args, ctx);
+      return await crearPropuestaRuta(args, ctx);
 
     default:
       return { error: `Herramienta desconocida: ${nombre}` };
@@ -316,7 +386,11 @@ function promptSistema(ctx) {
     'Reglas:',
     '- Responde siempre en español, breve y cercano (2-5 frases o una lista corta).',
     '- Usa las herramientas para obtener datos reales. Nunca inventes rutas, comercios, bonos, precios ni coordenadas.',
-    '- Para crear una ruta usa proponer_ruta. Si quieres que pase por comercios, llama antes a listar_comercios_y_bonos y usa sus coordenadas.',
+    '- Cada vez que el usuario pida una ruta, crea una NUEVA con la herramienta de rutas en ese mismo turno. Nunca digas que has creado una ruta si la herramienta no te ha respondido ok.',
+    '- Si nombra un pueblo, barrio o lugar, pásalo como zona. Si quiere pasar por comercios, consulta antes los comercios y usa sus coordenadas.',
+    '- Cuando una ruta se crea, el usuario ya la ve en un mapa con el botón "Guardar en mis rutas". Díselo y resume distancia, duración y paradas tal como vienen en la respuesta.',
+    '- No hagas preguntas si puedes resolverlo tú: usa valores por defecto razonables (3 km, desde su ubicación).',
+    '- Nunca menciones herramientas, funciones, JSON ni nombres técnicos al usuario.',
     '- Al recomendar bonos, di cuántos latidos cuestan y si el usuario ya los puede canjear; si no, cuántos le faltan.',
     '- No puedes canjear bonos ni guardar nada: el usuario lo hace con los botones de la app.',
     '- Si una herramienta devuelve un error, explícalo con sencillez o inténtalo de otra forma.'
@@ -336,6 +410,10 @@ export async function enviarMensajeIA(historial, ctx, signal) {
     { role: 'system', content: promptSistema(ctx) },
     ...historial.map(m => ({ role: m.role, content: m.content }))
   ];
+  const ultimoUsuario = [...historial].reverse().find(m => m.role === 'user')?.content || '';
+  const pideRuta = PIDE_RUTA.test(ultimoUsuario);
+  let rutasCreadas = 0;
+  let corregido = false;
 
   for (let ronda = 0; ronda <= MAX_RONDAS_HERRAMIENTAS; ronda++) {
     let res;
@@ -371,7 +449,21 @@ export async function enviarMensajeIA(historial, ctx, signal) {
     const llamadas = msg.tool_calls || [];
 
     if (llamadas.length === 0) {
-      return (msg.content || '').trim() || 'No tengo respuesta para eso, ¿puedes reformularlo?';
+      const texto = (msg.content || '').trim();
+      // Los modelos pequeños a veces dicen que han creado la ruta sin hacerlo:
+      // se le corrige una vez para que la cree de verdad.
+      if (!corregido && rutasCreadas === 0 && (DICE_QUE_CREO.test(texto) || (pideRuta && ronda === 0)) && ronda < MAX_RONDAS_HERRAMIENTAS) {
+        corregido = true;
+        mensajes.push({ role: 'assistant', content: texto });
+        mensajes.push({
+          role: 'system',
+          content: DICE_QUE_CREO.test(texto)
+            ? 'Atención: en este turno NO has creado ninguna ruta, el usuario no ve nada en el mapa. Llama ahora a proponer_ruta con lo que ha pedido el usuario (usa zona si nombra un lugar).'
+            : 'No has consultado ningún dato. Si el usuario quiere una ruta nueva, llama a proponer_ruta; si pide recomendaciones, consulta antes sus rutas con listar_rutas.'
+        });
+        continue;
+      }
+      return texto || 'No tengo respuesta para eso, ¿puedes reformularlo?';
     }
 
     mensajes.push({ role: 'assistant', content: msg.content || '', tool_calls: llamadas });
@@ -382,6 +474,7 @@ export async function enviarMensajeIA(historial, ctx, signal) {
       let resultado;
       try {
         resultado = await ejecutarHerramienta(nombre, args || {}, ctx);
+        if (nombre === 'proponer_ruta' && resultado?.ok) rutasCreadas++;
       } catch (e) {
         resultado = { error: e.message || String(e) };
       }
