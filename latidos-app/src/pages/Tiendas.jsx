@@ -9,6 +9,8 @@ import { getComerciosProductsList } from '../data/defaultProducts';
 import { getLocalDateStr } from '../utils/dateUtils';
 import CanjeQR from '../components/CanjeQR';
 import ComercioIcon from '../components/ComercioIcon';
+import RedesSociales from '../components/RedesSociales';
+import { tienePrecioTexto } from '../utils/precio';
 import { tieneCoordenadas, enlaceMapsDe, tieneRecompensas, textoDireccion } from '../utils/ubicacion';
 
 // Fix Leaflet default icon missing in bundlers
@@ -375,7 +377,8 @@ const ComercioModal = ({ comercio, onClose, latidos, activeCode, onGenerarCodigo
                 </div>
               ) : (
                 filteredCatalog.map((prod, idx) => {
-                  const isPromo = prod.enOferta && prod.precioRebajado;
+                  const precioTexto = tienePrecioTexto(prod);
+                  const isPromo = !precioTexto && prod.enOferta && prod.precioRebajado;
                   const originalPrice = parseFloat(prod.precioOriginal) || 0;
                   const salePrice = isPromo ? parseFloat(prod.precioRebajado) : null;
 
@@ -442,7 +445,11 @@ const ComercioModal = ({ comercio, onClose, latidos, activeCode, onGenerarCodigo
 
                         {/* Price */}
                         <div style={{ display: 'flex', alignItems: 'baseline', gap: '0.4rem' }}>
-                          {isPromo ? (
+                          {precioTexto ? (
+                            <span style={{ fontSize: '0.9rem', fontWeight: '700', color: 'var(--color-text)', fontFamily: 'var(--font-main)', fontStyle: 'italic' }}>
+                              {prod.precioTexto}
+                            </span>
+                          ) : isPromo ? (
                             <>
                               <span style={{ fontSize: '1.1rem', fontWeight: '800', color: 'var(--color-accent)', fontFamily: 'var(--font-display)' }}>
                                 {salePrice.toFixed(2)} €
@@ -619,6 +626,9 @@ const ComercioModal = ({ comercio, onClose, latidos, activeCode, onGenerarCodigo
                 )}
               </div>
             )}
+
+            {/* Web y redes sociales */}
+            <RedesSociales redes={comercio.redes} style={{ marginBottom: '0.9rem' }} />
 
             {/* ── BOTÓN DESTACADO PARA VER PRODUCTOS / CARTA ── */}
             {productos.length > 0 && (

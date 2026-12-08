@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useLatidos } from '../../context/LatidosContext';
+import RedesSociales, { RedIcon } from '../../components/RedesSociales';
+import { REDES, parseRedes, validarRedes } from '../../utils/redesSociales';
 
 const DIAS_SEMANA = [
   { key: 'lunes', label: 'Lunes' },
@@ -44,6 +46,8 @@ const ComercioHorario = () => {
   });
   const [telefono, setTelefono] = useState('');
   const [email, setEmail] = useState('');
+  const [redes, setRedes] = useState({});
+  const [erroresRedes, setErroresRedes] = useState({});
 
   useEffect(() => {
     loadComercioData();
@@ -103,6 +107,7 @@ const ComercioHorario = () => {
 
       setTelefono(mine.telefono || '');
       setEmail(mine.email || '');
+      setRedes(parseRedes(mine.redes));
     }
     setLoading(false);
   };
@@ -143,12 +148,19 @@ const ComercioHorario = () => {
       ? JSON.stringify(aviso)
       : '';
 
+    // Redes: si algún enlace está mal no se guarda nada y se marca el campo
+    const { redes: redesOk, errores } = validarRedes(redes);
+    setErroresRedes(errores);
+    if (Object.keys(errores).length > 0) return;
+    setRedes(redesOk); // muestra el enlace completo (ej: @tienda → https://www.instagram.com/tienda)
+
     const success = await updateComercioHorarios(targetId, {
       horario,
       vacaciones,
       aviso: avisoToSave,
       telefono,
-      email
+      email,
+      redes: redesOk
     });
 
     if (success) {
@@ -474,6 +486,53 @@ const ComercioHorario = () => {
         </div>
 
 
+        {/* ── SECCIÓN 5: WEB Y REDES SOCIALES ── */}
+        <div style={{
+          backgroundColor: 'var(--color-card)',
+          padding: '1.5rem',
+          borderRadius: '1.2rem',
+          border: '1px solid var(--color-border)',
+          boxShadow: 'var(--shadow-card)'
+        }}>
+          <h3 style={{ fontFamily: 'var(--font-display)', fontSize: '1.2rem', color: 'var(--color-text)', margin: '0 0 0.4rem', fontWeight: '700' }}>
+            🌐 Web y redes sociales (Opcional)
+          </h3>
+          <p style={{ fontSize: '0.8rem', color: 'var(--color-text-muted)', fontFamily: 'var(--font-main)', marginBottom: '1rem' }}>
+            Pega el enlace o escribe solo tu usuario (@tutienda). En WhatsApp basta con el número de móvil.
+          </p>
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '0.8rem' }}>
+            {REDES.map(r => (
+              <div key={r.key}>
+                <label htmlFor={`red-${r.key}`} style={{ ...fieldLabelStyle, display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                  <RedIcon red={r.key} size={16} />
+                  {r.label}
+                </label>
+                <input
+                  id={`red-${r.key}`}
+                  type="text"
+                  inputMode={r.key === 'whatsapp' ? 'tel' : 'url'}
+                  autoComplete="off"
+                  maxLength={300}
+                  placeholder={r.placeholder}
+                  value={redes[r.key] || ''}
+                  onChange={e => {
+                    setRedes({ ...redes, [r.key]: e.target.value });
+                    if (erroresRedes[r.key]) setErroresRedes({ ...erroresRedes, [r.key]: undefined });
+                  }}
+                  aria-invalid={Boolean(erroresRedes[r.key])}
+                  style={{ ...inputStyle, ...(erroresRedes[r.key] ? { borderColor: '#ef4444' } : {}) }}
+                />
+                {erroresRedes[r.key] && (
+                  <p style={{ color: '#dc2626', fontSize: '0.74rem', fontWeight: '600', margin: '0.25rem 0 0' }}>
+                    {erroresRedes[r.key]}
+                  </p>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+
         {/* ── VISTA PREVIA ── */}
         <div style={{
           backgroundColor: 'var(--color-card)',
@@ -580,6 +639,9 @@ const ComercioHorario = () => {
               )}
             </div>
           )}
+
+          {/* Redes en vista previa (solo las que son válidas) */}
+          <RedesSociales redes={validarRedes(redes).redes} style={{ marginBottom: '0.8rem' }} />
 
           {/* Horario de hoy en vista previa */}
           <div style={{

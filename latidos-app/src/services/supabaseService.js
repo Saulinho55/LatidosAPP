@@ -1,5 +1,6 @@
 import { createClient } from '@supabase/supabase-js';
 import { supabase, SUPABASE_URL, SUPABASE_ANON_KEY } from '../lib/supabase';
+import { parseRedes, validarRedes } from '../utils/redesSociales';
 
 // Coordenada opcional: vacío o no numérico se guarda como null
 const toCoord = (v) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
@@ -272,7 +273,8 @@ export const supabaseService = {
       latidosNecesarios: c.latidos_necesarios || c.latidosNecesarios || 200,
       aviso: c.aviso || '',
       telefono: c.telefono || '',
-      email: c.email || ''
+      email: c.email || '',
+      redes: parseRedes(c.redes)
     }));
   },
 
@@ -347,6 +349,10 @@ export const supabaseService = {
     if (comercioData.aviso !== undefined) payload.aviso = comercioData.aviso;
     if (comercioData.telefono !== undefined) payload.telefono = comercioData.telefono;
     if (comercioData.email !== undefined) payload.email = comercioData.email;
+    if (comercioData.redes !== undefined) {
+      // Solo se envían enlaces válidos y normalizados (la BD vuelve a comprobarlos)
+      payload.redes = validarRedes(parseRedes(comercioData.redes)).redes;
+    }
 
     const { data, error } = await supabase.from('comercios').update(payload).eq('id', id).select().single();
     if (error) throw error;
