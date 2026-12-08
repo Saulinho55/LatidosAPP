@@ -23,7 +23,7 @@ const PIDE_RUTA = /\b(ruta|rutas|paseo|circuito|caminata|recorrido)\b/i;
 const PIDE_DATOS = /(bono|latido|comercio|tienda|canje|descuento|oferta|regalo|ruta|paseo|caminar|andar)/i;
 const PIDE_BONOS = /(bono|canje|canjear|descuento|oferta|regalo|comercio|tienda|gastar)/i;
 const PIDE_RECOMENDACION = /(recomi[eé]nd|sugi[eé]r|qu[eé] ruta|alguna ruta|mis rutas)/i;
-const DICE_QUE_CREO = /((he|se ha|has) (creado|generado|preparado|hecho|mostrado|guardado)|aqu[ií] tienes|en el mapa|guarda(r)? la ruta|mide (aproximadamente|unos)|la ruta pasa por)/i;
+const DICE_QUE_CREO = /((distancia|duraci[oó]n|paradas)\s*\**\s*:|te propongo una ruta|(he|se ha|has) (creado|generado|preparado|hecho|mostrado|guardado)|aqu[ií] tienes|en el mapa|guarda(r)? la ruta|mide (aproximadamente|unos)|la ruta pasa por)/i;
 const MAX_DISTANCIA_PUNTO_KM = 25; // puntos más lejos del usuario se consideran inventados
 const MAX_RUTA_KM = 30;
 
@@ -183,6 +183,9 @@ const HERRAMIENTAS = [
 const NOMINATIM = 'https://nominatim.openstreetmap.org/search';
 const OSRM_PIE = 'https://routing.openstreetmap.de/routed-foot/route/v1/foot';
 
+const normalizar = (t) => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+const c_tieneCoords = (c) => c.lat !== null && c.lon !== null && c.lat !== '' && Number.isFinite(Number(c.lat)) && Number.isFinite(Number(c.lon));
+
 // Singular aproximado en español: "centros comerciales" -> "centro comercial"
 const singular = (texto) => texto.split(/\s+/).map(p => {
   const w = p.toLowerCase();
@@ -262,12 +265,23 @@ async function crearPropuestaRuta(args, ctx) {
   }
   if (!inicio) return { error: 'No conozco la ubicación del usuario. Pregúntale desde qué lugar quiere salir.' };
 
-  // 2. Paradas: con coordenadas, o buscándolas por nombre cerca del inicio
+  // 2. Paradas: comercios de Latidos por nombre, coordenadas dadas, o búsqueda en el mapa
   const paradas = [];
   const noEncontradas = [];
+  let comercios = null;
   for (const p of paradasIn.slice(0, 6)) {
     let lat = Number(p.lat), lon = Number(p.lon);
-    const nombreParada = String(p.nombre || 'Parada').slice(0, 60);
+    let nombreParada = String(p.nombre || 'Parada').slice(0, 60);
+    // Si es un comercio de Latidos, se usan sus coordenadas guardadas
+    if (!comercios) { try { comercios = await ctx.fetchComercios?.() || []; } catch { comercios = []; } }
+    const buscado = normalizar(nombreParada);
+    const comercio = buscado.length >= 3 && comercios.find(c => {
+      const n = normalizar(c.nombre);
+      return n && (n === buscado || n.includes(buscado) || buscado.includes(n));
+    });
+    if (comercio && c_tieneCoords(comercio)) {
+      lat = Number(comercio.lat); lon = Number(comercio.lon); nombreParada = String(comercio.nombre).trim();
+    }
     if (!Number.isFinite(lat) || !Number.isFinite(lon) || (lat === 0 && lon === 0)) {
       const lugar = await buscarLugar(zona ? `${nombreParada}, ${zona}` : nombreParada, inicio);
       if (!lugar) { noEncontradas.push(nombreParada); continue; }
@@ -533,7 +547,8 @@ export async function enviarMensajeIA(historial, ctx, signal) {
       const texto = (msg.content || '').trim();
       // Los modelos pequeños a veces dicen que han creado la ruta sin hacerlo:
       // se le corrige una vez para que la cree de verdad.
-      const diceRuta = PIDE_RUTA.test(texto) && DICE_QUE_CREO.test(texto);
+      // Si consultó rutas existentes (recomendación), describirlas es legítimo
+      const diceRuta = PIDE_RUTA.test(texto) && DICE_QUE_CREO.test(texto) && !usadas.has('listar_rutas');
       if (!corregido && rutasCreadas === 0 && (diceRuta || (pideDatos && usadas.size === 0)) && ronda < MAX_RONDAS_HERRAMIENTAS) {
         corregido = true;
         mensajes.push({ role: 'assistant', content: texto });
