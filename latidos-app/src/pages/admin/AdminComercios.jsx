@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useLatidos } from '../../context/LatidosContext';
 import ComercioIcon from '../../components/ComercioIcon';
 import UbicacionPicker from '../../components/UbicacionPicker';
+import IconoEditor from '../../components/IconoEditor';
 import { tieneCoordenadas, coordenadasDeEnlaceMaps, esEnlaceCortoMaps, buscarDireccion, direccionDeCoordenadas, nombreLugarDeEnlaceMaps } from '../../utils/ubicacion';
 
 const EMPTY_FORM = {
@@ -11,7 +12,8 @@ const EMPTY_FORM = {
 
 const EMOJIS_SUGERIDOS = ['🏪', '☕', '🍎', '🥖', '🍕', '🍦', '🌸', '💇', '🏋️', '👕', '👟', '📚', '💊', '🐾', '🛠️', '🎁'];
 
-const MAX_ICON_BYTES = 1024 * 1024; // 1 MB
+// La imagen original puede ser grande: el editor la recorta y la guarda como PNG de 512 px
+const MAX_ICON_BYTES = 15 * 1024 * 1024; // 15 MB
 
 const AdminComercios = () => {
   const { fetchComercios, createComercio, updateComercio, deleteComercio, uploadComercioIcon } = useLatidos();
@@ -22,6 +24,7 @@ const AdminComercios = () => {
   const [iconMode, setIconMode] = useState('emoji'); // 'emoji' | 'imagen'
   const [iconTouched, setIconTouched] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [editorSource, setEditorSource] = useState(null); // File o URL que se está ajustando
   const [saving, setSaving] = useState(false);
   const [aviso, setAviso] = useState(null); // { tipo: 'ok' | 'error', texto }
   const [ubicNota, setUbicNota] = useState(null); // mensaje bajo el mapa
@@ -95,9 +98,16 @@ const AdminComercios = () => {
       return;
     }
     if (file.size > MAX_ICON_BYTES) {
-      setAviso({ tipo: 'error', texto: 'La imagen pesa más de 1 MB. Prueba con una más pequeña.' });
+      setAviso({ tipo: 'error', texto: 'La imagen pesa más de 15 MB. Prueba con una más pequeña.' });
       return;
     }
+    setAviso(null);
+    setEditorSource(file);
+  };
+
+  // El editor devuelve el icono ya recortado; ahora sí lo subimos
+  const handleIconoEditado = async (file) => {
+    setEditorSource(null);
     setUploading(true);
     const res = await uploadComercioIcon(file);
     setUploading(false);
@@ -396,6 +406,16 @@ const AdminComercios = () => {
                   {formData.icono_url && (
                     <button
                       type="button"
+                      disabled={uploading}
+                      onClick={() => setEditorSource(formData.icono_url)}
+                      style={{ ...inputStyle, width: 'auto', cursor: 'pointer', fontWeight: '600' }}
+                    >
+                      ✂️ Ajustar
+                    </button>
+                  )}
+                  {formData.icono_url && (
+                    <button
+                      type="button"
                       onClick={() => { setFormData({ ...formData, icono_url: '' }); setIconTouched(true); }}
                       style={{ ...inputStyle, width: 'auto', cursor: 'pointer', color: '#e74c3c' }}
                     >
@@ -404,7 +424,7 @@ const AdminComercios = () => {
                   )}
                 </div>
                 <p style={{ fontFamily: 'var(--font-main)', color: 'var(--color-text-muted)', fontSize: '0.75rem', margin: 0 }}>
-                  PNG, JPG, WEBP o SVG de hasta 1 MB. Mejor cuadrada.
+                  PNG, JPG, WEBP o SVG de hasta 15 MB. Al elegirla podrás recortarla, moverla y hacer zoom.
                 </p>
               </div>
             )}
@@ -456,6 +476,15 @@ const AdminComercios = () => {
           <p style={{ textAlign: 'center', color: 'var(--color-text-muted)' }}>No hay comercios dados de alta.</p>
         )}
       </div>
+
+      {editorSource && (
+        <IconoEditor
+          source={editorSource}
+          colorInicial={formData.color}
+          onCancel={() => setEditorSource(null)}
+          onConfirm={handleIconoEditado}
+        />
+      )}
     </div>
   );
 };
